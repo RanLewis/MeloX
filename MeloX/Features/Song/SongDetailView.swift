@@ -57,8 +57,6 @@ struct SongDetailView: View {
         }
         .sheet(item: $presentedSheet) { sheet in
             switch sheet {
-            case .comments(let selectedSong):
-                SongCommentsSheet(song: selectedSong)
             case .addToPlaylist(let selectedSong):
                 AddToPlaylistSheet(song: selectedSong)
                     .presentationDetents([.medium, .large])
@@ -193,12 +191,6 @@ struct SongDetailView: View {
 
             Divider()
 
-            Button {
-                presentedSheet = .comments(song)
-            } label: {
-                Label("ui.comments.view", systemImage: "bubble.left.and.bubble.right")
-            }
-
             if let album = song.album {
                 NavigationLink(value: MusicRoute.album(album)) {
                     Label(
@@ -316,13 +308,10 @@ struct SongDetailView: View {
 }
 
 private enum SongDetailSheet: Identifiable {
-    case comments(Song)
     case addToPlaylist(Song)
 
     var id: String {
         switch self {
-        case .comments(let song):
-            "comments-\(song.id)"
         case .addToPlaylist(let song):
             "add-to-playlist-\(song.id)"
         }

@@ -250,6 +250,8 @@ final class PlayerStore {
 
     @ObservationIgnored
     private var lastPersistedSecond = -1
+    /// 已触发过预加载的下一首 id，避免每个时钟采样都重复入队。
+    private var prefetchedNextSongID: Int?
 
     @ObservationIgnored
     private var playbackTimelineClock = PlaybackTimelineClock()
@@ -1729,6 +1731,31 @@ final class PlayerStore {
             persistSnapshot()
         }
         prepareAutoMixIfNeeded()
+        prefetchNextSongIfNeeded()
+    }
+
+    /// 播放到 25% 时预加载下一首；只在缓冲完成、非单曲循环时触发。
+    private func prefetchNextSongIfNeeded() {
+        guard settings.prefetchesNextSong,
+              isPlaying,
+              let currentSong,
+              currentSong.id > 0,
+              !currentSong.isPodcastProgram,
+              duration > 0,
+              repeatMode != .one,
+              estimatedProgress() >= duration * 0.25,
+              let nextIndex = upcomingQueueIndices.first,
+              queue.indices.contains(nextIndex) else {
+            return
+        }
+        let nextSong = queue[nextIndex]
+        guard nextSong.id > 0,
+              !nextSong.isPodcastProgram,
+              prefetchedNextSongID != nextSong.id else {
+            return
+        }
+        prefetchedNextSongID = nextSong.id
+        downloads.prefetchNextSong(nextSong)
     }
 
     private func bindAutoMixCoordinator() {
@@ -2081,6 +2108,7 @@ final class PlayerStore {
             song: currentSong,
             sourceID: historySourceID
         )
+        prefetchedNextSongID = nil
         downloads.recordPlayback(currentSong)
     }
 

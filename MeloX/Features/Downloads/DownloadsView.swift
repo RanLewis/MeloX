@@ -33,6 +33,27 @@ struct DownloadsView: View {
                         }
                     }
                 }
+
+                Toggle(
+                    "ui.downloads.prefetch_next_song",
+                    isOn: $settings.prefetchesNextSong
+                )
+
+                Picker("ui.downloads.cache_size_limit", selection: $settings.cacheSizeLimitGB) {
+                    ForEach(AppSettings.cacheSizeLimitGBOptions, id: \.self) { gb in
+                        if gb == 0 {
+                            Text("ui.downloads.cache_size_unlimited").tag(gb)
+                        } else {
+                            Text("\(gb) GB").tag(gb)
+                        }
+                    }
+                }
+                .onChange(of: settings.cacheSizeLimitGB) { _, _ in
+                    downloads.enforceCacheLimit()
+                }
+                Text("ui.downloads.cache_size_limit.footer")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("ui.downloads.section.automatic_cache")
             } footer: {

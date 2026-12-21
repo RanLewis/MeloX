@@ -120,12 +120,6 @@ struct TrackRowView: View {
                 Label("ui.song.credits.title", systemImage: "info.circle")
             }
 
-            Button {
-                presentedSheet = .comments(song)
-            } label: {
-                Label("ui.comments.title", systemImage: "bubble.left.and.bubble.right")
-            }
-
             Menu {
                 NeteaseShareMenuContent(resource: .song(song))
             } label: {
@@ -134,8 +128,6 @@ struct TrackRowView: View {
         }
         .sheet(item: $presentedSheet) { sheet in
             switch sheet {
-            case .comments(let selectedSong):
-                SongCommentsSheet(song: selectedSong)
             case .addToPlaylist(let selectedSong):
                 AddToPlaylistSheet(song: selectedSong)
                     .presentationDetents([.medium, .large])
@@ -157,9 +149,6 @@ struct TrackRowView: View {
             song: song,
             library: library
         )
-        .accessibilityAction(named: L10n.string("ui.comments.view")) {
-            presentedSheet = .comments(song)
-        }
     }
 
     private var favoriteActionTitle: String {
@@ -198,13 +187,10 @@ struct TrackRowView: View {
 }
 
 private enum TrackRowSheet: Identifiable {
-    case comments(Song)
     case addToPlaylist(Song)
 
     var id: String {
         switch self {
-        case .comments(let song):
-            "comments-\(song.id)"
         case .addToPlaylist(let song):
             "add-to-playlist-\(song.id)"
         }

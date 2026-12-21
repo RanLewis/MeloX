@@ -153,12 +153,6 @@ struct ArtistTopSongRow: View {
                 }
 
                 Button {
-                    presentedSheet = .comments(song)
-                } label: {
-                    Label("ui.comments.title", systemImage: "bubble.left.and.bubble.right")
-                }
-
-                Button {
                     presentedSheet = .addToPlaylist(song)
                 } label: {
                     Label("ui.playlists.add_to", systemImage: "text.badge.plus")
@@ -196,8 +190,6 @@ struct ArtistTopSongRow: View {
         .musicMatchedTransitionSource(for: .song(song))
         .sheet(item: $presentedSheet) { sheet in
             switch sheet {
-            case .comments(let selectedSong):
-                SongCommentsSheet(song: selectedSong)
             case .addToPlaylist(let selectedSong):
                 AddToPlaylistSheet(song: selectedSong)
                     .presentationDetents([.medium, .large])
@@ -303,13 +295,10 @@ struct ArtistTopSongsView: View {
 }
 
 private enum ArtistSongSheet: Identifiable {
-    case comments(Song)
     case addToPlaylist(Song)
 
     var id: String {
         switch self {
-        case .comments(let song):
-            "comments-\(song.id)"
         case .addToPlaylist(let song):
             "add-to-playlist-\(song.id)"
         }

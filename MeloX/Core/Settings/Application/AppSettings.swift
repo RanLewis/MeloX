@@ -54,7 +54,8 @@ final class AppSettings {
     static let lyricsLiveActivityScrollSpeedRange = 8.0...80.0
     static let defaultLyricsLiveActivityScrollPause = 1.0
     static let lyricsLiveActivityScrollPauseRange = 0.0...3.0
-    static let automaticCachePlaybackThresholdOptions = [3, 5, 10, 20]
+    static let automaticCachePlaybackThresholdOptions = [1, 3, 5, 10, 20]
+    static let cacheSizeLimitGBOptions = [1, 2, 5, 10, 0]
     static let defaultAppleMusicLyricsInterfaceAutoHideDelay = 5.0
     static let appleMusicLyricsInterfaceAutoHideDelayRange = 3.0...15.0
     static let defaultAppleMusicLyricsScrollHideThreshold = 200.0
@@ -277,6 +278,9 @@ final class AppSettings {
         static let automaticallyCachesFrequentlyPlayedSongs = "automaticallyCachesFrequentlyPlayedSongs"
         static let automaticCachePlaybackThreshold = "automaticCachePlaybackThreshold"
         static let automaticCacheQuality = "automaticCacheQuality"
+        static let automaticCachePlaybackThresholdMigrated = "automaticCachePlaybackThresholdMigrated"
+        static let cacheSizeLimitGB = "cacheSizeLimitGB"
+        static let prefetchesNextSong = "prefetchesNextSong"
     }
 
     var hasCompletedOnboarding: Bool {
@@ -1213,6 +1217,18 @@ final class AppSettings {
         }
     }
 
+    /// 播放到 25% 时提前缓存下一首（后端慢时避免切歌等待）。
+    var prefetchesNextSong: Bool {
+        didSet { defaults.set(prefetchesNextSong, forKey: Key.prefetchesNextSong) }
+    }
+
+    /// 本地缓存上限（GB）。0 表示不限制。
+    var cacheSizeLimitGB: Int {
+        didSet {
+            defaults.set(cacheSizeLimitGB, forKey: Key.cacheSizeLimitGB)
+        }
+    }
+
     let skylineLyrics: SkylineLyricsPreferences
     let appleMusicLyrics: AppleMusicLyricsPreferences
     let lyricsInterlude: LyricsInterludePreferences
@@ -1740,9 +1756,24 @@ final class AppSettings {
         let storedAutomaticCacheThreshold = defaults.integer(
             forKey: Key.automaticCachePlaybackThreshold
         )
-        automaticCachePlaybackThreshold = Self.automaticCachePlaybackThresholdOptions.contains(
-            storedAutomaticCacheThreshold
-        ) ? storedAutomaticCacheThreshold : 5
+        // 老版本默认「播放 3 次才缓存」，升级后统一切成「播放即缓存」；
+        // 用户之后仍可在设置里改回 3/5/10/20。
+        if !defaults.bool(forKey: Key.automaticCachePlaybackThresholdMigrated) {
+            automaticCachePlaybackThreshold = 1
+            defaults.set(1, forKey: Key.automaticCachePlaybackThreshold)
+            defaults.set(true, forKey: Key.automaticCachePlaybackThresholdMigrated)
+        } else {
+            automaticCachePlaybackThreshold = Self.automaticCachePlaybackThresholdOptions.contains(
+                storedAutomaticCacheThreshold
+            ) ? storedAutomaticCacheThreshold : 1
+        }
+        if let storedLimitGB = defaults.object(forKey: Key.cacheSizeLimitGB) as? Int,
+           Self.cacheSizeLimitGBOptions.contains(storedLimitGB) {
+            cacheSizeLimitGB = storedLimitGB
+        } else {
+            cacheSizeLimitGB = 1
+        }
+        prefetchesNextSong = defaults.object(forKey: Key.prefetchesNextSong) as? Bool ?? true
         automaticCacheQuality = MusicQuality(
             rawValue: defaults.string(forKey: Key.automaticCacheQuality) ?? ""
         ) ?? .high

@@ -225,6 +225,7 @@
 "ui.error.download.open_database_failed" = "无法打开下载数据库：%@";
 "ui.error.download.record_play_count_failed" = "无法记录歌曲播放次数：%@";
 "ui.error.download.delete_song_failed" = "无法删除已下载歌曲：%@";
+"ui.error.download.cache_limit_failed" = "无法应用缓存容量上限：%@";
 "ui.error.download.partial_cache_cleanup" = "本地歌曲已失效，部分缓存清理失败：%@";
 "ui.error.download.clear_failed" = "无法清除下载内容：%@";
 "ui.error.download.repair_failed" = "无法修复下载存储：%@";
@@ -1544,6 +1545,10 @@
 "ui.downloads.automatic_cache" = "按播放次数自动缓存";
 "ui.downloads.trigger_count" = "触发次数";
 "ui.downloads.automatic_cache_quality" = "自动缓存音质";
+"ui.downloads.cache_size_limit" = "缓存容量上限";
+"ui.downloads.prefetch_next_song" = "播放时预加载下一首";
+"ui.downloads.cache_size_unlimited" = "不限制";
+"ui.downloads.cache_size_limit.footer" = "达到上限时会自动删除最早缓存的歌曲。";
 "ui.downloads.section.automatic_cache" = "自动缓存";
 "ui.downloads.automatic_cache.footer" = "开启后，歌曲成功开始播放达到所选次数时会自动下载；已下载和正在下载的歌曲不会重复处理。";
 "ui.downloads.title" = "下载与缓存";

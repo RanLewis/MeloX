@@ -24,8 +24,6 @@ struct NowPlayingSongActions: View {
                 AddToPlaylistSheet(song: selectedSong)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-            case .comments(let selectedSong):
-                SongCommentsSheet(song: selectedSong)
             case .songWiki(let selectedSong):
                 SongWikiSheet(song: selectedSong)
             case .listenTogether:
@@ -129,14 +127,6 @@ struct NowPlayingSongActions: View {
                     } label: {
                         Label("ui.common.share", systemImage: "square.and.arrow.up")
                     }
-                }
-                Button {
-                    presentedSheet = .comments(song)
-                } label: {
-                    Label(
-                        "ui.comments.view",
-                        systemImage: "bubble.left.and.bubble.right"
-                    )
                 }
                 Button {
                     presentedSheet = .songWiki(song)
@@ -249,7 +239,6 @@ struct NowPlayingSongActions: View {
 }
 private enum NowPlayingSongSheet: Identifiable {
     case addToPlaylist(Song)
-    case comments(Song)
     case songWiki(Song)
     case listenTogether
     case sleepTimer
@@ -258,8 +247,6 @@ private enum NowPlayingSongSheet: Identifiable {
         switch self {
         case .addToPlaylist(let song):
             "add-to-playlist-\(song.id)"
-        case .comments(let song):
-            "comments-\(song.id)"
         case .songWiki(let song):
             "song-wiki-\(song.id)"
         case .listenTogether:

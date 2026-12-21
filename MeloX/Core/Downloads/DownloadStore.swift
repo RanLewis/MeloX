@@ -23,6 +23,8 @@ final class DownloadStore {
         let requestID: UUID
         let song: Song
         let quality: MusicQuality
+        /// 预加载排在手动/自动缓存之后，且同一时刻最多一个。
+        var isPrefetch = false
     }
 
     private(set) var downloads: [DownloadedSong]
@@ -135,11 +137,24 @@ final class DownloadStore {
         )
     }
 
+    /// 播放器在合适时机调用：只预加载下一首，走普通队列的尾部，
+    /// 且被 startQueuedDownloadsIfNeeded 限制为「空闲时才启动一个」。
+    func prefetchNextSong(_ song: Song) {
+        guard settings.prefetchesNextSong,
+              song.id > 0,
+              !song.isPodcastProgram,
+              !contains(songID: song.id),
+              !isDownloading(songID: song.id) else {
+            return
+        }
+        start([song], quality: settings.automaticCacheQuality, isPrefetch: true)
+    }
+
     func start(_ song: Song, quality: MusicQuality) {
         start([song], quality: quality)
     }
 
-    func start(_ songs: [Song], quality: MusicQuality) {
+    func start(_ songs: [Song], quality: MusicQuality, isPrefetch: Bool = false) {
         guard AppFeatureAvailability.downloads,
               settings.isContentFeatureEnabled(.downloads) else {
             return
@@ -170,7 +185,8 @@ final class DownloadStore {
                 QueuedDownload(
                     requestID: requestID,
                     song: song,
-                    quality: quality
+                    quality: quality,
+                    isPrefetch: isPrefetch
                 )
             )
         }
@@ -335,6 +351,30 @@ final class DownloadStore {
         }
     }
 
+    /// 把本地缓存压回容量上限以内：按下载时间从最旧开始淘汰（FIFO）。
+    /// 每次下载完成后调用；设置变更时 DownloadsView 也会调用。
+    func enforceCacheLimit() {
+        let limitGB = settings.cacheSizeLimitGB
+        guard limitGB > 0, let database = database else { return }
+        let limitBytes = Int64(limitGB) * 1_073_741_824
+        do {
+            let allDownloads = try database.fetchDownloads()
+            var totalBytes = allDownloads.reduce(Int64(0)) { $0 + $1.byteCount }
+            guard totalBytes > limitBytes else { return }
+            for download in allDownloads.reversed() where totalBytes > limitBytes {
+                try database.removeDownload(songID: download.id)
+                downloads.removeAll { $0.id == download.id }
+                try? storage.removeFile(named: download.fileName)
+                totalBytes -= download.byteCount
+            }
+        } catch {
+            errorMessage = L10n.format(
+                "ui.error.download.cache_limit_failed",
+                error.localizedDescription
+            )
+        }
+    }
+
     func clearError() {
         errorMessage = nil
     }
@@ -395,6 +435,7 @@ final class DownloadStore {
                 try database.save(completedDownload)
                 downloads.removeAll { $0.id == song.id }
                 downloads.insert(completedDownload, at: 0)
+                enforceCacheLimit()
             } catch {
                 try? storage.removeFile(named: installed.fileName)
                 throw error
@@ -435,7 +476,9 @@ final class DownloadStore {
 
     private func startQueuedDownloadsIfNeeded() {
         while tasks.count < maximumConcurrentDownloadCount,
-              !queuedDownloads.isEmpty {
+              let first = queuedDownloads.first {
+            // 预加载让路给所有普通下载；已有任一任务在跑时也不并发预加载。
+            if first.isPrefetch, !tasks.isEmpty { break }
             let queuedDownload = queuedDownloads.removeFirst()
             let songID = queuedDownload.song.id
             guard requestIDs[songID] == queuedDownload.requestID,

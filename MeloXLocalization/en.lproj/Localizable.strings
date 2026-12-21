@@ -225,6 +225,7 @@
 "ui.error.download.open_database_failed" = "Could not open the download database: %@";
 "ui.error.download.record_play_count_failed" = "Could not record the song play count: %@";
 "ui.error.download.delete_song_failed" = "Could not delete the downloaded song: %@";
+"ui.error.download.cache_limit_failed" = "Could not apply the cache size limit: %@";
 "ui.error.download.partial_cache_cleanup" = "The local song is no longer valid and some cache files could not be removed: %@";
 "ui.error.download.clear_failed" = "Could not clear downloads: %@";
 "ui.error.download.repair_failed" = "Could not repair download storage: %@";
@@ -1544,6 +1545,10 @@
 "ui.downloads.automatic_cache" = "Cache Automatically by Play Count";
 "ui.downloads.trigger_count" = "Trigger Count";
 "ui.downloads.automatic_cache_quality" = "Automatic Cache Quality";
+"ui.downloads.cache_size_limit" = "Cache Size Limit";
+"ui.downloads.prefetch_next_song" = "Preload the next song while playing";
+"ui.downloads.cache_size_unlimited" = "Unlimited";
+"ui.downloads.cache_size_limit.footer" = "Oldest cached songs are removed automatically when the limit is reached.";
 "ui.downloads.section.automatic_cache" = "Automatic Cache";
 "ui.downloads.automatic_cache.footer" = "When enabled, a song downloads automatically after it begins playing successfully the selected number of times. Downloaded and active downloads are not processed again.";
 "ui.downloads.title" = "Downloads & Cache";

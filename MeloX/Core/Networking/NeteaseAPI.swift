@@ -327,34 +327,6 @@ final class NeteaseAPI {
         )
     }
 
-    /// Melody 后端目前只提供评论列表的占位实现（返回空集合）。
-    /// 仍走真实接口，这样后端补上数据后无需改客户端。
-    func songComments(
-        id: Int,
-        offset: Int = 0,
-        limit: Int = 20,
-        beforeTime: Int64 = 0
-    ) async throws -> SongCommentsResponse {
-        try await melody.get(
-            "/api/melody/comment/v1/R_SO_4_\(id)",
-            query: [
-                URLQueryItem(name: "limit", value: String(min(max(limit, 1), 100))),
-                URLQueryItem(name: "offset", value: String(max(offset, 0))),
-            ]
-        )
-    }
-
-    /// 楼层回复后端暂无对应接口，返回空楼层而不是报错，
-    /// 让评论区退化成「只有主楼」的可读状态。
-    func songCommentReplies(
-        songID: Int,
-        parentCommentID: Int64,
-        time: Int64 = -1,
-        limit: Int = 20
-    ) async throws -> SongCommentFloorResponse {
-        SongCommentFloorResponse.empty()
-    }
-
     func playbackSource(id: Int) async throws -> PlaybackSource {
         try await playbackSource(
             id: id,
