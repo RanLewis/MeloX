@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct PlaylistDetailContent: View {
     let playlist: Playlist
@@ -19,6 +18,7 @@ struct PlaylistDetailContent: View {
     let onRefresh: () async -> Void
     let onLoadMore: () async -> Void
     let onPlayAll: (Bool) async -> Void
+    var onPlaySong: ((Song) async -> Void)?
     var onRemoveSong: ((Song) -> Void)?
     var highlightedSongID: Int?
 
@@ -67,9 +67,9 @@ struct PlaylistDetailContent: View {
 
         } tracks: {
             MusicCollectionTrackContent(
-                tracks: filteredTracks,
+                tracks: playlist.tracks,
+                searchQuery: searchQuery,
                 sourceID: playlist.id,
-                showsArtwork: usesToplistLayout || UIDevice.current.userInterfaceIdiom == .pad,
                 loadingTitle: usesToplistLayout
                     ? L10n.string("ui.toplists.loading")
                     : L10n.string("ui.playlists.loading"),
@@ -82,6 +82,7 @@ struct PlaylistDetailContent: View {
                 downloadSelection: downloadCoordinator,
                 onRetry: onRetry,
                 onLoadMore: onLoadMore,
+                onPlaySong: onPlaySong,
                 onRemoveSong: onRemoveSong,
                 highlightedSongID: highlightedSongID
             )
@@ -99,16 +100,13 @@ struct PlaylistDetailContent: View {
             playlist.playCount.compactPlayCount
         )
     }
-
-    private var filteredTracks: [Song] {
-        filterMusicCollectionTracks(playlist.tracks, query: searchQuery)
-    }
 }
 
 struct MusicCollectionTrackContent: View {
     let tracks: [Song]
+    let searchQuery: String
     let sourceID: Int
-    let showsArtwork: Bool
+    var albumArtworkURL: URL? = nil
     let loadingTitle: String
     let isLoading: Bool
     let failureMessage: String?
@@ -119,6 +117,7 @@ struct MusicCollectionTrackContent: View {
     var downloadSelection: MusicCollectionDownloadCoordinator? = nil
     let onRetry: () -> Void
     var onLoadMore: () async -> Void = {}
+    var onPlaySong: ((Song) async -> Void)?
     var onRemoveSong: ((Song) -> Void)?
     var highlightedSongID: Int?
 
@@ -139,8 +138,10 @@ struct MusicCollectionTrackContent: View {
                 VStack(spacing: 0) {
                     PlaylistTrackList(
                         tracks: tracks,
+                        searchQuery: searchQuery,
                         sourceID: sourceID,
-                        showsArtwork: showsArtwork,
+                        albumArtworkURL: albumArtworkURL,
+                        onPlaySong: onPlaySong,
                         onRemoveSong: onRemoveSong,
                         downloadSelection: downloadSelection,
                         highlightedSongID: highlightedSongID
@@ -369,8 +370,9 @@ struct MusicCollectionPrimaryActions: View {
                             await onPlayAll(true)
                         } else {
                             await player.playAll(
-                                tracks.shuffled(),
-                                sourceID: sourceID
+                                tracks,
+                                sourceID: sourceID,
+                                shuffled: true
                             )
                         }
                     }
@@ -382,7 +384,7 @@ struct MusicCollectionPrimaryActions: View {
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(detailMetrics.usesAdaptiveHeader ? .regular : .large)
-                .disabled(tracks.isEmpty || isPreparingPlayback)
+                .disabled(tracks.isEmpty)
                 .accessibilityLabel("ui.player.shuffle")
 
                 Button {
@@ -415,7 +417,7 @@ struct MusicCollectionPrimaryActions: View {
                 .controlSize(detailMetrics.usesAdaptiveHeader ? .regular : .large)
                 .tint(primaryActionBackground)
                 .foregroundStyle(primaryActionForeground)
-                .disabled(tracks.isEmpty || isPreparingPlayback)
+                .disabled(tracks.isEmpty)
 
                 Button(action: onToggleSaved) {
                     Image(

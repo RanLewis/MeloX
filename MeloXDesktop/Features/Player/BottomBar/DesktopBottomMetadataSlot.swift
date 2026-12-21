@@ -53,28 +53,21 @@ struct DesktopBottomMetadataSlot: View {
 
     private var metadataContent: some View {
         HStack(spacing: 4) {
-            Button(action: openNowPlaying) {
-                HStack(spacing: 9) {
-                    artwork
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(song.name)
+            HStack(spacing: 9) {
+                Button(action: openNowPlaying) { artwork }
+                    .accessibilityLabel("ui.player.now_playing")
+                VStack(alignment: .leading, spacing: 1) {
+                    Button(action: openNowPlaying) {
+                        song.markedTitle
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        Text(
-                            L10n.joined(
-                                [song.artistText, song.album?.name ?? ""],
-                                separatorKey:
-                                    "ui.common.title_detail_separator"
-                            )
-                        )
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    DesktopMusicCredits(song: song)
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
                 }
-                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .padding(.bottom, 8)
@@ -169,23 +162,25 @@ struct DesktopBottomMetadataSlot: View {
             }
 
             Divider()
-            Button(
-                model.library.contains(song: song)
-                    ? L10n.string("ui.song.unlike")
-                    : L10n.string("ui.song.like"),
-                systemImage: model.library.contains(song: song)
-                    ? "star.fill"
-                    : "star"
-            ) {
-                model.library.toggle(song: song)
-            }
-            if model.settings.isContentFeatureEnabled(.downloads) {
-                Button("ui.common.download", systemImage: "arrow.down.circle") {
-                    model.downloads.start(song, quality: model.settings.quality)
+            if song.id > 0 {
+                Button(
+                    model.library.contains(song: song)
+                        ? L10n.string("ui.song.unlike")
+                        : L10n.string("ui.song.like"),
+                    systemImage: model.library.contains(song: song)
+                        ? "star.fill"
+                        : "star"
+                ) {
+                    model.library.toggle(song: song)
                 }
-            }
-            Button("ui.song.view_information", systemImage: "arrow.right.circle") {
-                model.ui.navigate(to: .song(song.id))
+                if model.settings.isContentFeatureEnabled(.downloads) {
+                    Button("ui.common.download", systemImage: "arrow.down.circle") {
+                        model.downloads.start(song, quality: model.settings.quality)
+                    }
+                }
+                Button("ui.song.view_information", systemImage: "arrow.right.circle") {
+                    model.ui.navigate(to: .song(song.id))
+                }
             }
             Button("ui.common.lyrics", systemImage: "quote.bubble") {
                 model.ui.toggleInspector(.lyrics)
@@ -214,7 +209,7 @@ struct DesktopBottomMetadataSlot: View {
                     openWindow(id: "main")
                 }
             }
-            if let url = URL(
+            if song.id > 0, let url = URL(
                 string: "https://music.163.com/#/song?id=\(song.id)"
             ) {
                 ShareLink(item: url) {

@@ -16,9 +16,10 @@ struct TrackRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             if showsArtwork {
-                ArtworkImage(url: song.album?.artworkURL, cornerRadius: 6)
+                ArtworkImage(url: song.album?.artworkURL(dimension: 160), cornerRadius: 6)
                     .frame(width: 44, height: 44)
-            } else if let index {
+            }
+            if let index {
                 Text(
                     (index + 1).formatted(
                         .number.locale(L10n.locale)
@@ -30,7 +31,7 @@ struct TrackRowView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(song.name)
+                song.markedTitle
                     .font(.body)
                     .lineLimit(1)
                 Text(subtitleText)
@@ -116,7 +117,7 @@ struct TrackRowView: View {
             Button {
                 openMusicRoute(.song(song))
             } label: {
-                Label("ui.song.information", systemImage: "info.circle")
+                Label("ui.song.credits.title", systemImage: "info.circle")
             }
 
             Button {

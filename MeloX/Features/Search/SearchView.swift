@@ -6,10 +6,8 @@ struct SearchView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(AppSettings.self) private var settings
 
-    @State private var query = ""
-    @State private var suggestions: [String] = []
+    @Bindable var search: SearchTabState
     @State private var resultCache = SearchResultCache()
-    @State private var scope: SearchKind = .songs
     @State private var phase: LoadingPhase = .loaded
     @State private var songs: [Song] = []
     @State private var albums: [Album] = []
@@ -24,7 +22,9 @@ struct SearchView: View {
 
     var body: some View {
         Group {
-            if trimmedQuery.isEmpty {
+            if !search.sourceID.isEmpty {
+                MusicSourceSearchResults(packageID: search.sourceID, query: search.query, player: player)
+            } else if trimmedQuery.isEmpty {
                 SearchDiscoveryView()
             } else if let recognizedLink {
                 linkResult(for: recognizedLink)
@@ -33,33 +33,24 @@ struct SearchView: View {
             }
         }
         .navigationTitle("ui.navigation.search")
-        .searchable(
-            text: $query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "ui.search.prompt"
-        )
-        .searchSuggestions {
-            if settings.searchSuggestionsEnabled {
-                ForEach(suggestions, id: \.self) { suggestion in
-                    Label {
-                        Text(verbatim: suggestion)
-                    } icon: {
-                        Image(systemName: "magnifyingglass")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    Picker("ui.sources.title", selection: $search.sourceID) {
+                        Text("ui.common.netease_cloud_music").tag("")
+                        ForEach(MusicSourceLibrary.shared.enabled) { Text($0.manifest.name).tag($0.id) }
                     }
-                    .searchCompletion(suggestion)
-                }
+                } label: { Label("ui.sources.title", systemImage: "music.note.list") }
             }
         }
-        .task(id: "\(settings.searchSuggestionsEnabled):\(query)") {
+        .onChange(of: MusicSourceLibrary.shared.enabled.map(\.id)) { _, ids in
+            if !ids.contains(search.sourceID) { search.sourceID = "" }
+        }
+        .task(id: "\(settings.searchSuggestionsEnabled):\(search.sourceID):\(search.query)") {
             await loadSuggestions()
         }
-        .searchScopes($scope) {
-            ForEach(availableSearchKinds) { kind in
-                Text(kind.title).tag(kind)
-            }
-        }
         .overlay {
-            if !trimmedQuery.isEmpty, case .failed(let message) = phase {
+            if search.sourceID.isEmpty, !trimmedQuery.isEmpty, case .failed(let message) = phase {
                 ContentUnavailableView(
                     recognizedLink == nil
                         ? L10n.string("ui.search.failed")
@@ -69,11 +60,11 @@ struct SearchView: View {
                         : "link.badge.plus",
                     description: Text(message)
                 )
-            } else if recognizedLink == nil,
+            } else if search.sourceID.isEmpty, recognizedLink == nil,
                       !trimmedQuery.isEmpty,
                       phase == .loaded,
                       resultIsEmpty {
-                ContentUnavailableView.search(text: query)
+                ContentUnavailableView.search(text: search.query)
             }
         }
         .sheet(item: $presentedListenTogetherLink) { invitation in
@@ -96,39 +87,33 @@ struct SearchView: View {
         } message: {
             Text(library.errorMessage ?? L10n.string("ui.common.unknown_error"))
         }
-        .task(id: SearchRequest(query: query, kind: scope)) {
-            let request = SearchRequest(query: query, kind: scope)
+        .task(id: [search.sourceID, search.query, search.scope.rawValue.description]) {
+            guard search.sourceID.isEmpty else { return }
+            let request = SearchRequest(query: search.query, kind: search.scope)
             guard completedRequest != request else { return }
-            await search(request)
+            await performSearch(request)
         }
         .onChange(
             of: settings.isContentFeatureEnabled(.podcasts)
         ) { _, podcastsEnabled in
-            if !podcastsEnabled, scope == .podcasts {
-                scope = .songs
+            if !podcastsEnabled, search.scope == .podcasts {
+                search.scope = .songs
             }
         }
     }
 
     private func loadSuggestions() async {
-        suggestions = []
+        search.suggestions = []
         let keywords = trimmedQuery
-        guard settings.searchSuggestionsEnabled, !keywords.isEmpty,
+        guard search.sourceID.isEmpty, settings.searchSuggestionsEnabled, !keywords.isEmpty,
               NeteaseMusicLinkParser.parse(keywords) == nil else { return }
         do {
             try await Task.sleep(for: .milliseconds(300))
             let loaded = try await api.searchSuggestions(keywords)
             try Task.checkCancellation()
-            suggestions = loaded
+            search.suggestions = loaded
         } catch {
             return
-        }
-    }
-
-    private var availableSearchKinds: [SearchKind] {
-        SearchKind.allCases.filter {
-            $0 != .podcasts
-                || settings.isContentFeatureEnabled(.podcasts)
         }
     }
 
@@ -142,7 +127,7 @@ struct SearchView: View {
                 }
             }
 
-            switch scope {
+            switch search.scope {
             case .songs:
                 ForEach(songs) { song in
                     Button {
@@ -169,7 +154,7 @@ struct SearchView: View {
                 ForEach(albums) { album in
                     NavigationLink(value: MusicRoute.album(album)) {
                         SearchMediaRow(
-                            title: album.name,
+                            title: album.markedName,
                             subtitle: album.artistText,
                             artworkURL: album.artworkURL,
                             circular: false
@@ -258,11 +243,11 @@ struct SearchView: View {
     }
 
     private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
+        search.query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var resultIsEmpty: Bool {
-        switch scope {
+        switch search.scope {
         case .songs: songs.isEmpty
         case .albums: albums.isEmpty
         case .artists: artists.isEmpty
@@ -271,7 +256,7 @@ struct SearchView: View {
         }
     }
 
-    private func search(_ request: SearchRequest) async {
+    private func performSearch(_ request: SearchRequest) async {
         let keywords = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keywords.isEmpty else {
             clearResults()
@@ -304,26 +289,46 @@ struct SearchView: View {
             let result = try await api.search(keywords, kind: request.kind)
             guard !Task.isCancelled else { return }
             apply(result)
-
-            if request.kind == .songs, !songs.isEmpty {
-                let details = try? await api.songDetails(ids: songs.map(\.id))
-                guard !Task.isCancelled else { return }
-                if let details, !details.isEmpty {
-                    songs = details
-                }
-            }
-            resultCache.insert(
-                SearchPayload(songs: songs, albums: albums, artists: artists, playlists: playlists, podcasts: podcasts),
-                for: keywords,
-                kind: request.kind
-            )
             phase = .loaded
             completedRequest = request
+            cacheResults(for: keywords, kind: request.kind)
+
+            guard request.kind == .songs, !songs.isEmpty else { return }
+            let requestedSongs = songs
+            let requestedIDs = requestedSongs.map(\.id)
+            let details = try? await api.songDetails(ids: requestedIDs)
+            // `songDetails` can outlive this search: a new query or kind cancels
+            // this task, a finished newer search replaces `completedRequest`, and
+            // anything that rewrote `songs` means the rows on screen are no longer
+            // the ones we asked details for.
+            guard !Task.isCancelled,
+                  completedRequest == request,
+                  songs.map(\.id) == requestedIDs,
+                  let details, !details.isEmpty else { return }
+            // Merge rather than replace: a response that omits an id must not
+            // make a row the user is already looking at disappear.
+            var detailsByID = Dictionary(
+                details.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for song in requestedSongs where detailsByID[song.id] == nil {
+                detailsByID[song.id] = song
+            }
+            songs = requestedIDs.compactMap { detailsByID[$0] }
+            cacheResults(for: keywords, kind: request.kind)
         } catch is CancellationError {
             return
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    private func cacheResults(for keywords: String, kind: SearchKind) {
+        resultCache.insert(
+            SearchPayload(songs: songs, albums: albums, artists: artists, playlists: playlists, podcasts: podcasts),
+            for: keywords,
+            kind: kind
+        )
     }
 
     private func apply(_ result: SearchPayload) {

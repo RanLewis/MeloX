@@ -20,19 +20,14 @@ enum DesktopMainWindowMetrics {
     }
 }
 
-/// Keeps the main page width stable while the player side panel is presented.
-///
-/// SwiftUI's inspector consumes space inside the current window. Apple Music
-/// instead grows its window first, then presents the panel in the newly added
-/// trailing area. The probe coordinates the native window frame and reports
-/// full-screen transitions; the panel and its background remain SwiftUI-owned.
 struct DesktopMainWindowConfiguration: NSViewRepresentable {
     let isPlayerSidePanelPresented: Bool
     let isPlayerPresented: Bool
     @Binding var isFullScreen: Bool
+    @Binding var isContentVisible: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isFullScreen: $isFullScreen)
+        Coordinator(isFullScreen: $isFullScreen, isContentVisible: $isContentVisible)
     }
 
     func makeNSView(context: Context) -> DesktopMainWindowProbe {
@@ -74,10 +69,13 @@ struct DesktopMainWindowConfiguration: NSViewRepresentable {
         private var presentationFrameAdjustment: FrameAdjustment?
         private var isApplyingPresentationChange = false
         private var isFullScreen: Binding<Bool>
-        private var fullScreenObservers: [NSObjectProtocol] = []
+        private let isContentVisible: Binding<Bool>
+        private var visibilityTask: Task<Void, Never>?
+        private var windowObservers: [NSObjectProtocol] = []
         private let playerToolbar = DesktopPlayerToolbarController()
 
-        init(isFullScreen: Binding<Bool>) {
+        init(isFullScreen: Binding<Bool>, isContentVisible: Binding<Bool>) {
+            self.isContentVisible = isContentVisible
             self.isFullScreen = isFullScreen
         }
 
@@ -100,24 +98,57 @@ struct DesktopMainWindowConfiguration: NSViewRepresentable {
             installedWindow = window
             playerToolbar.attach(to: window)
             observeFullScreenChanges()
+            observeVisibility()
             applyPresentationChangeIfNeeded()
             applyMinimumContentSize()
         }
 
         func detach() {
+            visibilityTask?.cancel()
             playerToolbar.detach()
-            for observer in fullScreenObservers {
+            for observer in windowObservers {
                 NotificationCenter.default.removeObserver(observer)
             }
-            fullScreenObservers.removeAll()
+            windowObservers.removeAll()
             installedWindow = nil
             appliedPresentation = false
             presentationFrameAdjustment = nil
         }
 
+        private func observeVisibility() {
+            guard let window = installedWindow else { return }
+            let names = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                         NSWindow.didDeminiaturizeNotification, NSWindow.didEndSheetNotification,
+                         NSWindow.willCloseNotification, NSWindow.didBecomeKeyNotification,
+                         NSApplication.didHideNotification, NSApplication.didUnhideNotification]
+            for name in names {
+                let appEvent = name == NSApplication.didHideNotification || name == NSApplication.didUnhideNotification
+                let token = NotificationCenter.default.addObserver(
+                    forName: name, object: appEvent ? nil : window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateVisibility() }
+                }
+                windowObservers.append(token)
+            }
+            updateVisibility()
+        }
+
+        private func updateVisibility() {
+            visibilityTask?.cancel()
+            visibilityTask = Task { @MainActor [weak self] in
+                guard let window = self?.installedWindow else { return }
+                if NSApp.isHidden || !window.isVisible || window.isMiniaturized {
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                self?.isContentVisible.wrappedValue = window.attachedSheet != nil ||
+                    (!NSApp.isHidden && window.isVisible && !window.isMiniaturized)
+            }
+        }
+
         private func observeFullScreenChanges() {
             guard let window = installedWindow else { return }
-            fullScreenObservers = [
+            windowObservers = [
                 NSWindow.didEnterFullScreenNotification,
                 NSWindow.didExitFullScreenNotification,
             ].map { name in
@@ -266,7 +297,8 @@ struct DesktopMainWindowConfiguration: NSViewRepresentable {
 
         private func setFrame(_ frame: NSRect, on window: NSWindow) {
             guard frame != window.frame else { return }
-            window.setFrame(frame, display: true)
+            // Let AppKit draw after SwiftUI has laid out both columns.
+            window.setFrame(frame, display: false)
         }
 
         private struct FrameAdjustment {

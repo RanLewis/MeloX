@@ -4,12 +4,16 @@ enum LyricSource: String, Hashable, Sendable {
     case amll
     case netease
     case qqMusic
+    case custom
+    case local
 
     var title: String {
         switch self {
         case .amll: L10n.string("ui.lyrics.source.amll")
         case .netease: L10n.string("ui.lyrics.source.netease")
         case .qqMusic: L10n.string("ui.lyrics.source.qq_music")
+        case .local: L10n.string("ui.lyrics.source.local")
+        case .custom: L10n.string("ui.lyrics.source.custom")
         }
     }
 }
@@ -19,6 +23,7 @@ enum LyricSourcePreference: String, CaseIterable, Identifiable, Hashable, Sendab
     case amll
     case netease
     case qqMusic
+    case custom
 
     var id: String { rawValue }
 
@@ -28,6 +33,7 @@ enum LyricSourcePreference: String, CaseIterable, Identifiable, Hashable, Sendab
         case .amll: L10n.string("ui.lyrics.source.amll_ttml")
         case .netease: L10n.string("ui.lyrics.source.netease")
         case .qqMusic: L10n.string("ui.lyrics.source.qq_music")
+        case .custom: L10n.string("ui.lyrics.source.custom")
         }
     }
 
@@ -37,6 +43,7 @@ enum LyricSourcePreference: String, CaseIterable, Identifiable, Hashable, Sendab
         case .amll: .amll
         case .netease: .netease
         case .qqMusic: .qqMusic
+        case .custom: .custom
         }
     }
 }
@@ -46,6 +53,7 @@ struct ResolvedLyrics: Hashable, Sendable {
     let quality: LyricQuality
     let lines: [LyricLine]
     let isPureMusic: Bool
+    var plainText: String? = nil
 }
 
 enum LyricQuality: Int, Hashable, Sendable {
@@ -55,6 +63,8 @@ enum LyricQuality: Int, Hashable, Sendable {
     case qqMusicVerbatim
     case neteaseVerbatim
     case amllTTML
+    case localSynchronized
+    case customSynchronized
 }
 
 struct LyricsSongMetadata: Hashable, Sendable {
@@ -63,9 +73,11 @@ struct LyricsSongMetadata: Hashable, Sendable {
     let album: String
     let artist: String
     let durationSeconds: Int
+    let isCloudUpload: Bool
 
     init(song: Song) {
         id = song.id
+        isCloudUpload = song.isCloudUpload
         title = song.name
         album = song.album?.name ?? ""
         artist = song.artists.map(\.name).joined(separator: ",")

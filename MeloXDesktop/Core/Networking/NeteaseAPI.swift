@@ -142,7 +142,7 @@ final class NeteaseAPI {
 
     func album(id: Int) async throws -> (Album, [Song]) {
         let response: AlbumDetailResponse = try await client.eapi("/api/v1/album/\(id)")
-        return (response.album, response.songs)
+        return (response.album, try await albumTracksWithMarks(response.songs))
     }
 
     func albumSubscriptionStatus(id: Int) async throws -> Bool {
@@ -187,13 +187,42 @@ final class NeteaseAPI {
         return response.albums
     }
 
-    func artist(id: Int) async throws -> (Artist, [Song], [Album]) {
+    func artist(id: Int) async throws -> (artist: Artist, hotSongs: [Song]) {
         let detail: ArtistDetailResponse = try await client.eapi("/api/v1/artist/\(id)")
-        let albums: ArtistAlbumsResponse = try await client.eapi(
-            "/api/artist/albums/\(id)",
-            data: ["limit": 100, "offset": 0, "total": true]
-        )
-        return (detail.artist, detail.hotSongs, albums.hotAlbums)
+        return (detail.artist, detail.hotSongs)
+    }
+
+    func artistAlbums(id: Int, offset: Int, limit: Int) async throws -> (items: [Album], hasMore: Bool) {
+        let path = "/api/artist/albums/\(id)"
+        let data: [String: Any] = ["limit": limit, "offset": offset, "total": true]
+        let response: ArtistAlbumsResponse
+        do {
+            response = try await client.eapi(path, data: data)
+        } catch APIError.emptyResponse {
+            response = try await client.weapi(path, data: data)
+        }
+        try validate(responseCode: response.code ?? 200)
+        return (response.hotAlbums, response.more ?? (response.hotAlbums.count == limit))
+    }
+
+    func artistSongs(id: Int, offset: Int, limit: Int) async throws -> (items: [Song], hasMore: Bool) {
+        let path = "/api/v1/artist/songs"
+        let data: [String: Any] = [
+            "id": id,
+            "order": "hot",
+            "work_type": 1,
+            "offset": offset,
+            "limit": limit,
+        ]
+        let response: ArtistSongsResponse
+        do {
+            response = try await client.eapi(path, data: data)
+        } catch APIError.emptyResponse {
+            response = try await client.weapi(path, data: data)
+        }
+        try validate(responseCode: response.code)
+        let hasMore = response.more ?? response.total.map { offset + response.songs.count < $0 }
+        return (response.songs, hasMore ?? (response.songs.count == limit))
     }
 
     func subscribedArtists(limit: Int = 2_000) async throws -> [Artist] {
@@ -370,14 +399,14 @@ final class NeteaseAPI {
         ]
         let response: SongCommentsResponse
         do {
-            // @neteaseapireborn/api 对该路由使用 weapi。
-            response = try await client.weapi(path, data: data)
+            // eapi fills `showFloorComment`; weapi answers the same route with a
+            // valid body whose `showFloorComment` is null, which would drop every
+            // reply count. weapi stays as the empty-body fallback.
+            response = try await client.eapi(path, data: data)
         } catch is CancellationError {
             throw CancellationError()
         } catch APIError.emptyResponse {
-            // CFNetwork 请求部分网易云 weapi 路由时会得到 HTTP 200 空包；
-            // 保留完全相同的原始路由和参数，仅切换到其支持的 eapi 传输。
-            response = try await client.eapi(path, data: data)
+            response = try await client.weapi(path, data: data)
         }
         try validate(responseCode: response.code)
         return response
@@ -490,7 +519,10 @@ final class NeteaseAPI {
             url: url,
             bitrate: source.bitrate,
             format: source.format,
-            quality: source.level.flatMap(MusicQuality.init(apiLevel:))
+            quality: source.level.flatMap(MusicQuality.init(apiLevel:)),
+            cacheKey: source.freeTrialInfo == nil
+                ? "\(id)/\(source.level ?? quality.apiLevel)/\(source.md5 ?? url.lastPathComponent)"
+                : nil
         )
     }
 
@@ -588,7 +620,13 @@ final class NeteaseAPI {
         } catch APIError.emptyResponse {
             response = try await client.weapi(path, data: data)
         }
-        return response.data.dailySongs
+        #if DEBUG
+        let count = response.data.map { String($0.dailySongs.count) } ?? "null"
+        print("[Daily] afresh=\(afresh) code=\(response.code) songs=\(count)")
+        #endif
+        try validate(responseCode: response.code, message: response.message)
+        // NetEase returns data: null when there are no recommendations.
+        return response.data?.dailySongs ?? []
     }
 
     func similarSongs(id: Int, limit: Int = 50) async throws -> [Song] {
@@ -731,38 +769,28 @@ final class NeteaseAPI {
         )
     }
 
-    func likedSongIDs(
-        userID: Int,
-        likedPlaylistID: Int? = nil
-    ) async throws -> [Int] {
+    func likedSongs(
+        userID: Int, likedPlaylistID: Int?, limit: Int
+    ) async throws -> (ids: [Int], songs: [Song]) {
         if let likedPlaylistID {
             do {
-                // Only request playlist metadata and ordered track IDs here.
-                // Song details are fetched page by page by LibraryStore.
-                let likedPlaylist = try await playlist(
-                    id: likedPlaylistID,
-                    trackLimit: 0
-                )
-                if !likedPlaylist.trackIDs.isEmpty
-                    || likedPlaylist.trackCount == 0 {
-                    return likedPlaylist.trackIDs.map(\.id)
+                let list = try await playlist(id: likedPlaylistID, trackLimit: limit)
+                if !list.trackIDs.isEmpty || list.trackCount == 0 {
+                    return (list.trackIDs.map(\.id), list.tracks)
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // 喜欢歌单详情不可用时，再回退到喜欢歌曲 ID 接口。
+                try Task.checkCancellation()
             }
         }
 
-        // `likelist` does not opt into weapi in the reference module. With
-        // encryption enabled it therefore uses eapi.
         let response: LikedSongsResponse = try await client.eapi(
-            "/api/song/like/get",
-            data: ["uid": userID],
-            authenticated: true
+            "/api/song/like/get", data: ["uid": userID], authenticated: true
         )
         try validate(responseCode: response.code)
-        return response.ids
+        let page = try await songDetailsPage(ids: response.ids, offset: 0, limit: limit)
+        return (response.ids, page.songs)
     }
 
     func userPlaylists(userID: Int, limit: Int = 2_000) async throws -> [Playlist] {
@@ -772,18 +800,7 @@ final class NeteaseAPI {
         // The reference module selects weapi for this route. NetEase returns
         // HTTP 200 with an empty body to CFNetwork weapi requests, while the
         // same original route over its supported eapi transport returns JSON.
-        let response: UserPlaylistsResponse = try await client.eapi(
-            "/api/user/playlist",
-            data: [
-                "uid": userID,
-                "limit": limit,
-                "offset": 0,
-                "includeVideo": true,
-            ],
-            authenticated: true
-        )
-        try validate(responseCode: response.code)
-        return response.playlist
+        return try await userPlaylistPage(userID: userID, limit: limit, offset: 0).playlist
     }
 
     func recentSongs(limit: Int = 100) async throws -> [Song] {
@@ -932,61 +949,6 @@ final class NeteaseAPI {
             authenticated: true
         )
         try validate(responseCode: publish.code, message: publish.message)
-    }
-
-    func recordRecentPlayback(songID: Int, sourceID: Int) async throws {
-        try await submitPlaybackLog(
-            action: "startplay",
-            fields: [
-                "id": String(songID),
-                "type": "song",
-                "mainsite": "1",
-                "mainsiteWeb": "1",
-                "content": "id=\(sourceID)",
-            ]
-        )
-    }
-
-    func recordPlaybackDuration(songID: Int, sourceID: Int, time: Int) async throws {
-        try await submitPlaybackLog(
-            action: "play",
-            fields: [
-                "download": 0,
-                "end": "playend",
-                "id": String(songID),
-                "sourceId": String(sourceID),
-                "time": String(max(time, 0)),
-                "type": "song",
-                "wifi": 0,
-                "source": "list",
-                "mainsite": "1",
-                "mainsiteWeb": "1",
-                "content": "id=\(sourceID)",
-            ]
-        )
-    }
-
-    private func submitPlaybackLog(
-        action: String,
-        fields: [String: Any]
-    ) async throws {
-        let logs: [[String: Any]] = [["action": action, "json": fields]]
-        let logsData = try JSONSerialization.data(withJSONObject: logs)
-        guard let logsJSON = String(data: logsData, encoding: .utf8) else {
-            throw APIError.requestEncoding
-        }
-        // The current upstream implementation posts both `startplay` and
-        // `play` events to the original client-log endpoint using eapi and an
-        // OSX client cookie. `startplay` feeds /api/play-record/song/list;
-        // `play` carries the elapsed listening time.
-        let response: APIStatusResponse = try await client.eapi(
-            "/api/feedback/weblog",
-            data: ["logs": logsJSON],
-            authenticated: true,
-            domain: "https://clientlog.music.163.com",
-            cookieOS: "osx"
-        )
-        try validate(responseCode: response.code, message: response.message)
     }
 
     func setSongLiked(id: Int, isLiked: Bool) async throws {

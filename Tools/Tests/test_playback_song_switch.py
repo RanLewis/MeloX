@@ -24,7 +24,16 @@ def method(source, signature):
 
 
 STUBS = r"""
-struct Song { let id = 2; let durationMS = 300_000 }
+struct Song { let id = 2; let durationMS = 300_000; let musicSource: String? = nil }
+struct MusicSourceLibrary {
+    static let shared = Self()
+    func resolve(_ ref: String) async throws -> PlaybackSource { fatalError("Unexpected plugin source") }
+}
+struct LocalMusicLibrary {
+    static let shared = Self()
+    static let identifiers = Int.min / 2 ..< Int.min / 4
+    func source(for id: Int) async throws -> PlaybackSource { fatalError("Unexpected local source") }
+}
 struct PlaybackSource { let quality = 1 }
 struct PlaybackIssue { init(song: Song, error: Error) {} }
 struct Queue { let currentSong: Song? = Song() }
@@ -45,6 +54,7 @@ struct Downloads {
     var onOutgoingClock: (() -> Void)?
     var loadedPosition: Double?
     var loadedAutoplay: Bool?
+    func play() { loadedAutoplay = true }
     func unload() {
         // The real engine pauses the outgoing deck before clearing it. A
         // playing -> paused transition publishes its final playback sample.
@@ -56,6 +66,15 @@ struct Downloads {
     }
 }
 @MainActor final class Store {
+    struct Statistics {
+        func begin(_ id: Int64, duration: Double, position: Double, at date: Date) {}
+    }
+    let localStatistics = Statistics()
+    struct Shuffle {
+        var pending = true
+        mutating func cancel() { pending = false }
+    }
+    var shuffle = Shuffle()
     var playbackQueue = Queue()
     var loadGeneration = 0
     var playbackRecoveryAttempts = 0
@@ -86,6 +105,7 @@ struct Downloads {
     let downloads = Downloads()
     let nowPlayingSession = Session()
     func cancelAutoMixPreparation() {}
+    func cancelNextTrackPreparation() {}
     func resolveCurrentSongAudioAvailability(for song: Song, generation: Int) {}
     func resetBeatAnalysis() {}
     func updateNowPlayingState() {}
@@ -142,6 +162,7 @@ struct Downloads {
                             }
                         }
                         await store.run(startAt: start, autoplay: autoplay)
+                        precondition(!store.shuffle.pending)
                         let expected = seekDuringResolution ? 15.0 : start
                         if store.engine.loadedPosition != expected ||
                            store.engine.loadedAutoplay != autoplay {

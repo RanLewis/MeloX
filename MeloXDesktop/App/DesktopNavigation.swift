@@ -12,6 +12,7 @@ enum DesktopSection: String, CaseIterable, Identifiable, Hashable {
     case artists
     case albums
     case podcasts
+    case localMusic
     case downloads
     case cloud
     case messages
@@ -30,6 +31,7 @@ enum DesktopSection: String, CaseIterable, Identifiable, Hashable {
         case .artists: L10n.string("ui.library.artists.title")
         case .albums: L10n.string("ui.navigation.library.liked_albums")
         case .podcasts: L10n.string("ui.navigation.library.podcasts")
+        case .localMusic: L10n.string("ui.local_music.title")
         case .downloads: L10n.string("ui.navigation.downloads")
         case .cloud: L10n.string("ui.navigation.cloud")
         case .messages: L10n.string("ui.messages.private.title")
@@ -48,6 +50,7 @@ enum DesktopSection: String, CaseIterable, Identifiable, Hashable {
         case .artists: "music.mic"
         case .albums: "square.stack"
         case .podcasts: "mic"
+        case .localMusic: "folder"
         case .downloads: "arrow.down.circle"
         case .cloud: "icloud"
         case .messages: "bubble.left.and.bubble.right"
@@ -58,6 +61,7 @@ enum DesktopSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .radio, .podcasts:
             .podcasts
+        case .localMusic: nil
         case .downloads:
             .downloads
         case .cloud:
@@ -80,6 +84,7 @@ enum DesktopSection: String, CaseIterable, Identifiable, Hashable {
 enum DesktopRoute: Hashable {
     case album(Int)
     case artist(Int)
+    case artistCatalog(id: Int, name: String, kind: DesktopArtistCatalogKind)
     case dailySongs
     case privateRoaming
     case playlist(Int)
@@ -130,7 +135,6 @@ final class DesktopUIState {
     }
     var path: [DesktopRoute] = []
     var inspector: DesktopInspector?
-    private(set) var retainedInspector: DesktopInspector = .lyrics
     var sheet: DesktopSheet?
     var isSearchPresented = false
     var isPlayerHovered = false
@@ -148,12 +152,7 @@ final class DesktopUIState {
     }
 
     func toggleInspector(_ requested: DesktopInspector) {
-        if inspector == requested {
-            inspector = nil
-        } else {
-            retainedInspector = requested
-            inspector = requested
-        }
+        inspector = inspector == requested ? nil : requested
     }
 
     func setContextualLoadingMessage(

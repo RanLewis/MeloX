@@ -312,6 +312,12 @@ final class AutoMixPlaybackCoordinator {
         source: PlaybackSource,
         isDownloaded: Bool
     ) {
+        if let ref = song.musicSource {
+            return (try await MusicSourceLibrary.shared.resolve(ref), false)
+        }
+        if LocalMusicLibrary.identifiers.contains(song.id) {
+            return (try await LocalMusicLibrary.shared.source(for: song.id), false)
+        }
         if let source = downloads.localPlaybackSource(
             songID: song.id
         ) {

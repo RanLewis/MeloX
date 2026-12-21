@@ -48,6 +48,10 @@ final class PlayerStore {
     private(set) var volume: Double = 1
     private(set) var isListenTogetherSessionActive = false
     private(set) var isHeartModeActive = false
+    private var roamingSession: UUID?
+    @ObservationIgnored private var roamingPage: Task<Void, Error>?
+    var isPrivateRoaming: Bool { roamingSession != nil }
+
     private(set) var repeatMode: RepeatMode = .off
     private(set) var isAutoplayEnabled = false
     private(set) var isAutoMixEnabled = false
@@ -68,6 +72,23 @@ final class PlayerStore {
         engine.audioSpectrumSnapshot
     }
 
+    @ObservationIgnored private var audioSpectrumObserverCount = 0
+
+    func beginAudioSpectrumObservation() {
+        audioSpectrumObserverCount += 1
+        if audioSpectrumObserverCount == 1 {
+            engine.setAudioSpectrumAnalysisEnabled(true)
+        }
+    }
+
+    func endAudioSpectrumObservation() {
+        guard audioSpectrumObserverCount > 0 else { return }
+        audioSpectrumObserverCount -= 1
+        if audioSpectrumObserverCount == 0 {
+            engine.setAudioSpectrumAnalysisEnabled(false)
+        }
+    }
+
     var availablePlaybackQualities: [MusicQuality] {
         guard currentSong != nil else { return [] }
         guard !isResolvingCurrentSongAudioAvailability else { return [] }
@@ -82,6 +103,7 @@ final class PlayerStore {
     }
 
     private var playbackQueue = PlaybackQueue()
+    private let shuffle = CloudShuffle()
 
     var queue: [Song] { playbackQueue.songs }
     var currentIndex: Int { playbackQueue.currentIndex }
@@ -126,7 +148,7 @@ final class PlayerStore {
         autoMixTransitionProgress != nil
     }
     var canPlayNext: Bool {
-        isAutoplayEnabled
+        isPrivateRoaming || isAutoplayEnabled
             || (
                 queue.count > 1
                     && playbackQueue.canMove(
@@ -185,6 +207,30 @@ final class PlayerStore {
 
     @ObservationIgnored
     private var loadGeneration = 0
+
+    /// Bumped whenever the queue is replaced wholesale. A background fill that
+    /// was started for an older value must not append to the new queue.
+    @ObservationIgnored
+    private var queueGeneration = 0
+
+    /// Set when the user hand-orders the queue. A background fill must then
+    /// leave their arrangement alone and only randomize what it appends.
+    @ObservationIgnored
+    private var queueEditedSinceReplace = false
+
+    private func claimQueueGeneration() -> Int {
+        queueGeneration += 1
+        queueEditedSinceReplace = false
+        return queueGeneration
+    }
+
+    /// True when `generation` is still the one the queue was last replaced with.
+    /// A caller that captured a generation before awaiting uses this to notice
+    /// that a newer play took over. Never read the current value to use as your
+    /// own token: capture it from `play` / `playAll` instead.
+    func isCurrentQueueGeneration(_ generation: Int) -> Bool {
+        generation == queueGeneration
+    }
 
     @ObservationIgnored
     private var beatAnalysisGeneration = 0
@@ -253,6 +299,7 @@ final class PlayerStore {
     init(
         api: NeteaseAPI,
         settings: AppSettings,
+        library: LibraryStore,
         downloads: DownloadStore,
         lyricsNotificationController:
             LyricsNotificationController,
@@ -280,7 +327,7 @@ final class PlayerStore {
             engine: engine,
             analyzer: beatAnalyzer
         )
-        nowPlayingSession = NowPlayingSession()
+        nowPlayingSession = NowPlayingSession(settings: settings, api: api, library: library)
         lyricsLiveActivityController = LyricsLiveActivityController()
         self.lyricsNotificationController =
             lyricsNotificationController
@@ -303,6 +350,7 @@ final class PlayerStore {
     func restore() async {
         guard !hasRestoredPlayback else { return }
         hasRestoredPlayback = true
+        _ = claimQueueGeneration()
         #if DEBUG && targetEnvironment(simulator)
         if MeloXDesignPreview.isEnabled {
             playbackQueue.replace(with: MeloXDesignPreview.songs, startingAt: 0)
@@ -332,6 +380,7 @@ final class PlayerStore {
         repeatMode = RepeatMode(rawValue: snapshot.repeatMode) ?? .off
         volume = min(max(snapshot.volume, 0), 1)
         historySourceID = snapshot.historySourceID
+        roamingSession = snapshot.privateRoamingEnabled == true && !settings.cookie.isEmpty ? UUID() : nil
         isHeartModeActive = snapshot.heartModeEnabled ?? false
         isAutoplayEnabled = snapshot.autoplayEnabled ?? false
         isAutoMixEnabled = snapshot.autoMixEnabled ?? false
@@ -348,7 +397,7 @@ final class PlayerStore {
         )
     }
 
-    func beginListenTogetherSession() {
+    func beginListenTogetherSession(isHost: Bool) {
         guard listenTogetherSavedPlaybackOptions == nil else { return }
         listenTogetherSavedPlaybackOptions =
             ListenTogetherSavedPlaybackOptions(
@@ -357,14 +406,20 @@ final class PlayerStore {
                 autoplayEnabled: isAutoplayEnabled,
                 autoMixEnabled: isAutoMixEnabled
             )
+        shuffle.cancel()
+        // A guest's queue is about to be replaced by the room's, so a pending
+        // background fill must not land and report the local playlist as the
+        // room's queue. A host keeps the fill: the room follows their queue.
+        if !isHost { _ = claimQueueGeneration() }
         isListenTogetherSessionActive = true
         listenTogetherPlayModeTouched = false
         repeatMode = .all
         if isShuffled {
-            playbackQueue.toggleShuffle()
+            playbackQueue.setShuffleOrder(nil)
         }
         isAutoplayEnabled = false
         isAutoMixEnabled = false
+        endPrivateRoaming()
         isHeartModeActive = false
         cancelAutoMixPreparation()
         updateQueueModeIndicator()
@@ -379,9 +434,7 @@ final class PlayerStore {
         isListenTogetherSessionActive = false
         listenTogetherPlayModeTouched = false
         repeatMode = saved.repeatMode
-        if isShuffled != saved.wasShuffled {
-            playbackQueue.toggleShuffle()
-        }
+        if isShuffled != saved.wasShuffled { toggleShuffle() }
         isAutoplayEnabled = saved.autoplayEnabled
         isAutoMixEnabled = saved.autoMixEnabled
         updateQueueModeIndicator()
@@ -404,6 +457,7 @@ final class PlayerStore {
             return
         }
 
+        endPrivateRoaming()
         isHeartModeActive = false
         if adoptsRoomPlayMode, !listenTogetherPlayModeTouched {
             applyListenTogetherPlayMode(playMode)
@@ -488,6 +542,8 @@ final class PlayerStore {
         let queueChanged = songs.map(\.id) != queue.map(\.id)
         if queueChanged {
             cancelAutoMixPreparation()
+            shuffle.cancel()
+            _ = claimQueueGeneration()
             playbackQueue.replace(
                 with: songs,
                 startingAt: targetIndex
@@ -513,23 +569,43 @@ final class PlayerStore {
         updateQueueModeIndicator()
     }
 
+    /// Returns the queue generation this call claimed, or `nil` when it left the
+    /// queue untouched. A background fill must only run for a generation that
+    /// was actually installed; returning a live generation on an early exit
+    /// would let it append to whatever queue is still in place.
+    @discardableResult
     func play(
         _ song: Song,
         in songs: [Song]? = nil,
         sourceID: Int? = nil,
         startAt: TimeInterval = 0
-    ) async {
+    ) async -> Int? {
+        shuffle.cancel()
+        var order: [Int]?
+        if let songs, !songs.isEmpty, isShuffled {
+            let index = songs.firstIndex { $0.id == song.id } ?? 0
+            do {
+                order = try await shuffle.order(for: songs.map(\.cloudShuffleID), keeping: index, client: api.client)
+            } catch is CancellationError { return nil }
+            catch { playbackQueue.setShuffleOrder(nil); updateQueueModeIndicator() }
+        }
+
         let formerQueueIDs = listenTogetherDisplaySongIDs
         recordCurrentPlayback()
+        if songs != nil || !queue.contains(where: { $0.id == song.id }) { endPrivateRoaming() }
         isHeartModeActive = false
+        var generation: Int?
         if let songs, !songs.isEmpty {
             let index = songs.firstIndex(where: { $0.id == song.id }) ?? 0
-            playbackQueue.replace(with: songs, startingAt: index)
+            generation = claimQueueGeneration()
+            playbackQueue.replace(with: songs, startingAt: index, shuffleOrder: order)
             historySourceID = sourceID
         } else if let existingIndex = queue.firstIndex(where: { $0.id == song.id }) {
+            // Membership is unchanged, so a pending fill stays valid.
             _ = playbackQueue.select(index: existingIndex)
         } else {
-            playbackQueue.replace(with: [song], startingAt: 0)
+            generation = claimQueueGeneration()
+            playbackQueue.replace(with: [song], startingAt: 0, shuffleOrder: isShuffled ? [0] : nil)
             historySourceID = sourceID
         }
         hasRecordedCurrentStart = false
@@ -543,14 +619,52 @@ final class PlayerStore {
             reportsToRoom: true,
             queueChanged: formerQueueIDs != listenTogetherDisplaySongIDs
         )
+        return generation
     }
 
-    func playAll(_ songs: [Song], sourceID: Int? = nil) async {
+    @discardableResult
+    func playAll(_ songs: [Song], sourceID: Int? = nil, shuffled: Bool = false) async -> Int? {
         await replaceQueueAndPlay(
             songs,
             sourceID: sourceID,
+            shuffled: shuffled || isShuffled,
             activatesHeartMode: false
         )
+    }
+
+    func startPrivateRoaming(with songs: [Song]) async {
+        await replaceQueueAndPlay(songs, sourceID: nil, activatesHeartMode: false, privateRoaming: true)
+    }
+
+    private func endPrivateRoaming() {
+        roamingPage?.cancel()
+        roamingPage = nil
+        roamingSession = nil
+    }
+
+    func loadRoamingPage() async throws {
+        guard let session = roamingSession else { return }
+        if let roamingPage { return try await roamingPage.value }
+        let cookie = settings.cookie
+        let task = Task { @MainActor in
+            defer { if roamingSession == session { roamingPage = nil } }
+            // The radio endpoint serves small batches and can repeat the previous batch.
+            for _ in 0..<3 {
+                let batch = try await api.personalFM()
+                try Task.checkCancellation()
+                guard roamingSession == session, cookie == settings.cookie else { throw CancellationError() }
+                var known = Set(queue.map(\.id))
+                let newSongs = batch.filter { known.insert($0.id).inserted }
+                if !newSongs.isEmpty {
+                    playbackQueue.append(contentsOf: newSongs)
+                    persistSnapshot()
+                    return
+                }
+            }
+            throw APIError.server(statusCode: 200, message: L10n.string("ui.home.error.no_playable_recommendations"))
+        }
+        roamingPage = task
+        try await task.value
     }
 
     func playHeartMode(
@@ -575,19 +689,38 @@ final class PlayerStore {
         persistSnapshot()
     }
 
+    @discardableResult
     private func replaceQueueAndPlay(
         _ songs: [Song],
         sourceID: Int?,
-        activatesHeartMode: Bool
-    ) async {
-        guard !songs.isEmpty else { return }
+        shuffled: Bool = false,
+        activatesHeartMode: Bool,
+        privateRoaming: Bool = false
+    ) async -> Int? {
+        guard let first = songs.first else { return nil }
+        shuffle.cancel()
+        var order: [Int]?
+        if shuffled {
+            do {
+                order = try await shuffle.order(for: songs.map(\.cloudShuffleID), client: api.client)
+            } catch is CancellationError { return nil }
+            catch {
+                playbackIssue = PlaybackIssue(song: first, error: error)
+                return nil
+            }
+        }
         recordCurrentPlayback()
         let queueChanged = songs.map(\.id) != listenTogetherDisplaySongIDs
-        playbackQueue.replace(with: songs, startingAt: 0)
+        let generation = claimQueueGeneration()
+        playbackQueue.replace(with: songs, startingAt: order?.first ?? 0, shuffleOrder: order)
+        updateQueueModeIndicator(preferred: .shuffle)
         historySourceID = sourceID
+        endPrivateRoaming()
+        if privateRoaming { roamingSession = UUID() }
         isHeartModeActive = activatesHeartMode
         hasRecordedCurrentStart = false
         await loadCurrentSong(autoplay: true, reportsToRoom: true, queueChanged: queueChanged)
+        return generation
     }
 
     func togglePlayback() {
@@ -669,7 +802,19 @@ final class PlayerStore {
 
     private func moveToNext(recordingCurrentPlayback: Bool) async {
         guard !queue.isEmpty else { return }
-        if !playbackQueue.canMove(
+        if isPrivateRoaming, unplayedQueueIndices.isEmpty {
+            let session = roamingSession
+            let index = currentIndex
+            do { try await loadRoamingPage() }
+            catch is CancellationError { return }
+            catch {
+                if session == roamingSession, let song = currentSong {
+                    playbackIssue = PlaybackIssue(song: song, error: error)
+                }
+                return
+            }
+            guard session == roamingSession, index == currentIndex else { return }
+        } else if !playbackQueue.canMove(
             by: 1,
             wraps: repeatMode == .all
         ), isAutoplayEnabled {
@@ -719,10 +864,83 @@ final class PlayerStore {
 
     func addToPlaybackQueue(_ song: Song) {
         cancelAutoMixPreparation()
+        queueEditedSinceReplace = true
         playbackQueue.append(song)
         onListenTogetherQueueEdit?()
         persistSnapshot()
         prepareAutoMixIfNeeded()
+    }
+
+    /// Appends the part of a collection that was still loading when playback
+    /// started. Returns `false` when the queue was replaced in the meantime.
+    @discardableResult
+    func appendQueueRemainder(
+        _ songs: [Song],
+        alreadyLoaded: [Song],
+        generation: Int
+    ) async -> Bool {
+        guard generation == queueGeneration, !songs.isEmpty else { return false }
+        // Songs playback started with are never re-added: the user may have
+        // removed one from the queue while the fill was in flight.
+        let startedWith = Set(alreadyLoaded.map(\.id))
+        let existing = Set(playbackQueue.songs.map(\.id))
+        let fresh = songs.filter {
+            !startedWith.contains($0.id) && !existing.contains($0.id)
+        }
+        guard !fresh.isEmpty else { return true }
+
+        let previousUpcoming = upcomingQueueIndices.first
+        let appendedCount = fresh.count
+        playbackQueue.append(contentsOf: fresh)
+        if upcomingQueueIndices.first != previousUpcoming {
+            cancelAutoMixPreparation()
+        }
+
+        var reshuffleTail: [Int]?
+        var pinnedOrder: [Int]?
+        if isShuffled {
+            if queueEditedSinceReplace {
+                // The user hand-ordered the queue while the fill was in flight.
+                // Only randomize what was just appended so their edits survive.
+                playbackQueue.shuffleAppendedTail(count: appendedCount)
+            } else {
+                // The order was computed over a partial collection, so re-shuffle
+                // everything still upcoming now that the queue is complete. The
+                // immediate next entry stays put: an AutoMix transition already in
+                // flight must keep its incoming song.
+                let upcoming = playbackQueue.upcomingShuffleSongIndices()
+                if upcoming.count > 2 {
+                    let tail = Array(upcoming.dropFirst())
+                    let pinned = [upcoming[0]] + tail.shuffled()
+                    playbackQueue.replaceUpcomingShuffleOrder(pinned)
+                    reshuffleTail = tail
+                    pinnedOrder = pinned
+                }
+            }
+        }
+
+        onListenTogetherQueueEdit?()
+        persistSnapshot()
+        prepareAutoMixIfNeeded()
+
+        guard let tail = reshuffleTail, let pinned = pinnedOrder else { return true }
+        // Non-exclusive: this background request must not steal the token from a
+        // shuffle the user just asked for.
+        let permutation = try? await shuffle.order(
+            for: tail.map { playbackQueue.songs[$0].cloudShuffleID },
+            client: api.client,
+            exclusive: false
+        )
+        // Only override when the queue still looks exactly as we left it; a
+        // manual reorder during the request must survive.
+        guard let permutation,
+              generation == queueGeneration,
+              playbackQueue.upcomingShuffleSongIndices() == pinned else { return true }
+        playbackQueue.replaceUpcomingShuffleOrder(
+            [pinned[0]] + permutation.map { tail[$0] }
+        )
+        persistSnapshot()
+        return true
     }
 
     func playNext(_ song: Song) async {
@@ -732,6 +950,7 @@ final class PlayerStore {
         }
 
         cancelAutoMixPreparation()
+        queueEditedSinceReplace = true
         playbackQueue.insertNext(song)
         onListenTogetherQueueEdit?()
         persistSnapshot()
@@ -743,6 +962,7 @@ final class PlayerStore {
         toOffset destination: Int
     ) {
         cancelAutoMixPreparation()
+        queueEditedSinceReplace = true
         let previousIDs = listenTogetherDisplaySongIDs
         playbackQueue.moveUpcomingSongs(
             fromOffsets: source,
@@ -784,6 +1004,14 @@ final class PlayerStore {
 
     func applySystemNowPlayingLyricsPreference() {
         updateNowPlayingLyricMetadata(force: true)
+    }
+
+    func applyLockScreenArtworkPreference() {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            nowPlayingSession.applyLockScreenArtworkPreference()
+        }
+        #endif
     }
 
     func applyLyricsLiveActivityPreference() {
@@ -1030,14 +1258,48 @@ final class PlayerStore {
         if isListenTogetherSessionActive {
             listenTogetherPlayModeTouched = true
         }
-        cancelAutoMixPreparation()
-        playbackQueue.toggleShuffle()
-        if isShuffled {
-            queueModeIndicator = .shuffle
-        } else {
-            updateQueueModeIndicator()
+        if shuffle.isPending {
+            shuffle.cancel()
+            if !isShuffled { return }
         }
+        if isShuffled {
+            applyShuffleOrder(nil)
+            return
+        }
+
+        let songs = queue
+        let index = currentIndex
+        Task {
+            do {
+                let order = try await shuffle.order(
+                    for: songs.map(\.cloudShuffleID),
+                    keeping: songs.indices.contains(index) ? index : nil,
+                    client: api.client
+                )
+                guard queue.count >= songs.count,
+                      queue.prefix(songs.count).map(\.id) == songs.map(\.id),
+                      currentIndex == index,
+                      !isShuffled else { return }
+                // A background fill may have appended while the order was in
+                // flight. Keep that tail random too instead of dropping the
+                // toggle and leaving the button unresponsive.
+                let appended = Array(songs.count..<queue.count).shuffled()
+                applyShuffleOrder(order + appended)
+            } catch is CancellationError { return }
+            catch {
+                if let currentSong { playbackIssue = PlaybackIssue(song: currentSong, error: error) }
+            }
+        }
+    }
+
+    private func applyShuffleOrder(_ order: [Int]?) {
+        // A fresh shuffle discards whatever the user hand-ordered.
+        if order != nil { queueEditedSinceReplace = false }
+        cancelAutoMixPreparation()
+        playbackQueue.setShuffleOrder(order)
+        updateQueueModeIndicator(preferred: .shuffle)
         persistSnapshot()
+        prepareAutoMixIfNeeded()
     }
 
     func toggleAutoplay() {
@@ -1108,6 +1370,7 @@ final class PlayerStore {
         reportsToRoom: Bool = false,
         queueChanged: Bool = false
     ) async {
+        shuffle.cancel()
         guard let song = playbackQueue.currentSong else { return }
         let formerSongID = currentSong?.id
         if song.id != formerSongID {
@@ -1165,11 +1428,18 @@ final class PlayerStore {
         }
 
         do {
-            let source = try await playbackSourceRetryingTransientFailure(
-                for: song,
-                cachedDetailedSong: cachedDetailedSong,
-                generation: generation
-            )
+            let source: PlaybackSource
+            if let ref = song.musicSource {
+                source = try await MusicSourceLibrary.shared.resolve(ref)
+            } else if LocalMusicLibrary.identifiers.contains(song.id) {
+                source = try await LocalMusicLibrary.shared.source(for: song.id)
+            } else {
+                source = try await playbackSourceRetryingTransientFailure(
+                    for: song,
+                    cachedDetailedSong: cachedDetailedSong,
+                    generation: generation
+                )
+            }
             guard generation == loadGeneration, currentSong?.id == song.id else { return }
             isResolvingSource = false
             currentPlaybackSource = source
@@ -1298,6 +1568,12 @@ final class PlayerStore {
         isPlaying = false
         updateNowPlayingState()
 
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            nowPlayingSession.stopAnimatedArtwork()
+        }
+        #endif
+
         if let playbackError = error as? AudioPlaybackError,
            case .itemFailed = playbackError {
             engine.unload()
@@ -1317,10 +1593,20 @@ final class PlayerStore {
         currentLoadShouldAutoplay = false
         onListenTogetherTransport?(.pause, currentSong?.id)
         updateNowPlayingState()
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            nowPlayingSession.stopAnimatedArtwork()
+        }
+        #endif
         persistSnapshot()
     }
 
     private func bindEngine() {
+        settings.airPlayLyricsLatency = engine.airPlayOutputLatency
+        engine.onOutputRouteChanged = { [weak self] in
+            guard let self else { return }
+            self.settings.airPlayLyricsLatency = self.engine.airPlayOutputLatency
+        }
         engine.onStateChanged = { [weak self] state in
             guard let self else { return }
             switch state {
@@ -1420,11 +1706,20 @@ final class PlayerStore {
             sample.position
         )
         progress = measuredProgress
-        reanchorPlaybackTimeline(
-            to: measuredProgress,
-            rate: sample.rate,
-            at: sample.sampledAt
-        )
+        if sample.origin == .periodic {
+            playbackTimelineClock.synchronizePeriodic(
+                to: measuredProgress,
+                rate: sample.rate,
+                at: sample.sampledAt,
+                duration: playbackDurationLimit
+            )
+        } else {
+            reanchorPlaybackTimeline(
+                to: measuredProgress,
+                rate: sample.rate,
+                at: sample.sampledAt
+            )
+        }
         updateNowPlayingLyricMetadata()
         updateLyricsLiveActivity()
         updateLyricsNotification()
@@ -1765,7 +2060,7 @@ final class PlayerStore {
 
     private func recordCurrentPlayback(completed: Bool = false) {
         guard hasRecordedCurrentStart,
-              let currentSong,
+              let currentSong, currentSong.id > 0,
               !currentSong.isPodcastProgram else {
             return
         }
@@ -1780,7 +2075,8 @@ final class PlayerStore {
     private func recordCurrentPlaybackStartIfNeeded() {
         guard !hasRecordedCurrentStart, let currentSong else { return }
         hasRecordedCurrentStart = true
-        guard !currentSong.isPodcastProgram else { return }
+        if isShuffled { shuffle.remember(currentSong.cloudShuffleID) }
+        guard currentSong.id > 0, !currentSong.isPodcastProgram else { return }
         historyRecorder.recordRecentPlayback(
             song: currentSong,
             sourceID: historySourceID
@@ -1804,6 +2100,7 @@ final class PlayerStore {
                 volume: volume,
                 historySourceID: historySourceID,
                 heartModeEnabled: isHeartModeActive,
+                privateRoamingEnabled: isPrivateRoaming,
                 autoplayEnabled: isAutoplayEnabled,
                 autoMixEnabled: isAutoMixEnabled,
                 queueModeIndicator: queueModeIndicator?.rawValue
@@ -1852,10 +2149,10 @@ final class PlayerStore {
     }
 
     private func appendAutoplayRecommendationsIfNeeded() async {
-        guard isAutoplayEnabled,
+        guard isAutoplayEnabled, !isPrivateRoaming,
               !isLoadingAutoplayRecommendations,
               playbackQueue.upcomingIndices(wraps: false).isEmpty,
-              let currentSong,
+              let currentSong, currentSong.id > 0,
               !currentSong.isPodcastProgram else {
             return
         }
@@ -1986,6 +2283,11 @@ final class PlayerStore {
         generation: Int
     ) {
         audioAvailabilityTask?.cancel()
+        guard song.id > 0 else {
+            currentSongAudioAvailability = song.audioAvailability
+            isResolvingCurrentSongAudioAvailability = false
+            return
+        }
         if let detailedSong = detailedPlaybackSongs[song.id] {
             currentSongAudioAvailability =
                 detailedSong.audioAvailability
@@ -1993,7 +2295,6 @@ final class PlayerStore {
             audioAvailabilityTask = nil
             return
         }
-
         currentSongAudioAvailability = song.audioAvailability
         isResolvingCurrentSongAudioAvailability = true
         audioAvailabilityTask = Task { @MainActor [weak self] in

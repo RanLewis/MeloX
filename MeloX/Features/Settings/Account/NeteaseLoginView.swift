@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 
 /// 登录 Melody 后端。
 ///
@@ -7,7 +6,6 @@ import WebKit
 /// 换成了自建后端，凭据模型也随之变成「面板口令 → API 令牌」，所以整页改成表单。
 /// 类名保留 `NeteaseLoginView`，因为设置页、音乐库、首次引导三处都用这个名字。
 struct NeteaseLoginView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
 

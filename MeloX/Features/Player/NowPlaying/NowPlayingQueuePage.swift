@@ -12,6 +12,7 @@ struct NowPlayingQueuePage: View {
     let onSongHeaderOffsetChange: (CGFloat) -> Void
 
     @State private var songHeaderHeight = NowPlayingSongHeader.referenceHeight
+    @State private var roamingError: String?
     @State private var scrollOffset: CGFloat = 0
     @State private var isSongHeaderHidden = false
     @State private var isSongHeaderAtRest = true
@@ -80,6 +81,15 @@ struct NowPlayingQueuePage: View {
                         }
                         .onMove(perform: moveQueueItems)
                     }
+                    if player.isPrivateRoaming {
+                        if let roamingError {
+                            Button { Task { await loadMoreRadio() } } label: {
+                                Label(roamingError, systemImage: "arrow.clockwise")
+                            }
+                        } else {
+                            ProgressView().task(id: player.queue.last?.id) { await loadMoreRadio() }
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
@@ -146,6 +156,14 @@ struct NowPlayingQueuePage: View {
                 onSongHeaderOffsetChange(0)
             }
         }
+    }
+
+    private func loadMoreRadio() async {
+        do {
+            try await player.loadRoamingPage()
+            roamingError = nil
+        } catch is CancellationError {
+        } catch { roamingError = error.localizedDescription }
     }
 
     private var upcomingEntries: [UpcomingQueueEntry] {
@@ -348,7 +366,7 @@ private struct NowPlayingQueueRow: View {
                 .frame(width: 48, height: 48)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.song.name)
+                    entry.song.markedTitle
                         .font(.body)
                         .lineLimit(1)
 

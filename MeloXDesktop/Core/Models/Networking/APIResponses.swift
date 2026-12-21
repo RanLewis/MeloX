@@ -34,6 +34,7 @@ struct SongDownloadURLResponse: Decodable {
 }
 
 struct SongURL: Decodable {
+    let md5: String?
     let id: Int
     let url: String?
     let bitrate: Int?
@@ -42,7 +43,7 @@ struct SongURL: Decodable {
     let freeTrialInfo: FreeTrialInfo?
 
     enum CodingKeys: String, CodingKey {
-        case id, url, level
+        case id, url, level, md5
         case bitrate = "br"
         case format = "type"
         case freeTrialInfo
@@ -97,6 +98,15 @@ struct ArtistDetailResponse: Decodable {
 
 struct ArtistAlbumsResponse: Decodable {
     let hotAlbums: [Album]
+    let more: Bool?
+    let code: Int?
+}
+
+struct ArtistSongsResponse: Decodable {
+    let songs: [Song]
+    let more: Bool?
+    let total: Int?
+    let code: Int
 }
 
 struct SubscribedArtistsResponse: Decodable {
@@ -151,7 +161,9 @@ struct SearchPayload: Decodable {
 }
 
 struct DailySongsResponse: Decodable {
-    let data: DailySongsData
+    let code: Int
+    let message: String?
+    let data: DailySongsData?
 }
 
 struct DailySongsData: Decodable {

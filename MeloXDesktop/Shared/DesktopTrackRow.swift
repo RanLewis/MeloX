@@ -9,12 +9,14 @@ struct DesktopTrackRow: View {
     let songs: [Song]
     var sourceID: Int?
     var showsArtwork = false
+    var albumArtworkURL: URL? = nil
     // Default to compact metadata with artwork; collections can opt in.
     var showsAlbumColumn: Bool? = nil
     var displayNumber: String?
     var onRemoveSong: ((Song) -> Void)?
     var onPlaySong: ((Song) async -> Void)?
     var isHighlighted = false
+    var onDeleteFromCloud: (() -> Void)?
 
     @State private var isHovered = false
     @State private var showsPlaylistCreation = false
@@ -25,7 +27,52 @@ struct DesktopTrackRow: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            trackContent
+            if let onDeleteFromCloud {
+                Button("ui.cloud.delete", systemImage: "trash", role: .destructive, action: onDeleteFromCloud)
+                    .labelStyle(.iconOnly)
+                    .help(L10n.string("ui.cloud.delete"))
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+            }
+        }
+        .background(
+            isHighlighted
+                ? Color.accentColor.opacity(0.16)
+                : isHovered ? Color.primary.opacity(0.045) : .clear,
+            in: .rect(cornerRadius: 8)
+        )
+        .contentShape(.rect)
+        .onHover { isHovered = $0 }
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: 0.16),
+            value: isHovered
+        )
+        .sheet(isPresented: $showsPlaylistCreation) {
+            PlaylistCreationSheet { name, isPrivate in
+                try await model.library.createPlaylist(name: name, isPrivate: isPrivate)
+            }
+        }
+        .alert("ui.playlists.add_failed", isPresented: Binding(
+            get: { playlistError != nil },
+            set: { if !$0 { playlistError = nil } }
+        )) {
+            Button("ui.common.ok", role: .cancel) { playlistError = nil }
+        } message: {
+            Text(playlistError ?? "")
+        }
+    }
+
+    private var trackContent: some View {
         HStack(spacing: 12) {
+            if showsArtwork {
+                DesktopArtworkView(url: song.album?.artworkURL(dimension: 160) ?? albumArtworkURL, cornerRadius: 6)
+                    .frame(width: 42, height: 42)
+                    .scaleEffect(isHovered ? 1.025 : 1)
+                    .accessibilityHidden(true)
+            }
+
             Button {
                 Task {
                     await playSong()
@@ -54,29 +101,21 @@ struct DesktopTrackRow: View {
             .buttonStyle(.plain)
             .help(L10n.format("ui.common.play_named", song.name))
 
-            if showsArtwork {
-                DesktopArtworkView(url: song.album?.artworkURL, cornerRadius: 6)
-                    .frame(width: 42, height: 42)
-                    .scaleEffect(isHovered ? 1.025 : 1)
-            }
-
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name)
+                song.markedTitle
                     .font(.system(size: 13.5, weight: isCurrent ? .semibold : .regular))
                     .foregroundStyle(isCurrent ? .red : .primary)
                     .lineLimit(1)
-                Text(song.artistText)
+                DesktopMusicCredits(artists: song.artists, linksEnabled: !song.isPodcastProgram)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
             Spacer(minLength: 12)
 
             if showsAlbumColumn ?? !showsArtwork {
-                Text(song.album?.name ?? "")
+                DesktopMusicCredits(album: song.album, linksEnabled: !song.isPodcastProgram)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: 180, alignment: .leading)
             }
@@ -91,37 +130,13 @@ struct DesktopTrackRow: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: showsArtwork ? 54 : 46)
-        .background(
-            isHighlighted
-                ? Color.accentColor.opacity(0.16)
-                : isHovered ? Color.primary.opacity(0.045) : .clear,
-            in: .rect(cornerRadius: 8)
-        )
         .contentShape(.rect)
-        .onHover { isHovered = $0 }
-        .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.16),
-            value: isHovered
-        )
         .onTapGesture(count: 2) {
             Task {
                 await playSong()
             }
         }
         .contextMenu { songMenuContent }
-        .sheet(isPresented: $showsPlaylistCreation) {
-            PlaylistCreationSheet { name, isPrivate in
-                try await model.library.createPlaylist(name: name, isPrivate: isPrivate)
-            }
-        }
-        .alert("ui.playlists.add_failed", isPresented: Binding(
-            get: { playlistError != nil },
-            set: { if !$0 { playlistError = nil } }
-        )) {
-            Button("ui.common.ok", role: .cancel) { playlistError = nil }
-        } message: {
-            Text(playlistError ?? "")
-        }
     }
 
     private func playSong() async {

@@ -16,6 +16,13 @@ struct FloatingLyricsSettingsView: View {
                         : L10n.string("ui.common.unsupported")
                 )
 
+                Toggle("ui.settings.floating_lyrics.player_button", isOn: $preferences.showsPlayerButton)
+                if !preferences.showsPlayerButton {
+                    Toggle("ui.settings.floating_lyrics.airplay_slot", isOn: $preferences.movesAirPlay)
+                }
+            }
+
+            Section {
                 Toggle(
                     "ui.settings.floating_lyrics.show_translation",
                     isOn: $preferences.showsTranslation
@@ -24,6 +31,12 @@ struct FloatingLyricsSettingsView: View {
                     "ui.settings.floating_lyrics.show_next",
                     isOn: $preferences.showsNextLine
                 )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("ui.settings.floating_lyrics.opacity", value: L10n.percent(preferences.backgroundOpacity))
+                    Slider(value: $preferences.backgroundOpacity, in: 0...1, step: 0.05)
+                        .accessibilityLabel("ui.settings.floating_lyrics.opacity")
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent(
@@ -43,13 +56,15 @@ struct FloatingLyricsSettingsView: View {
                 Text("ui.settings.floating_lyrics.display.footer")
             }
 
-            Section {
-                Label(
-                    "ui.settings.floating_lyrics.usage.description",
-                    systemImage: "pip"
-                )
-            } header: {
-                Text("ui.settings.floating_lyrics.usage.section")
+            if preferences.showsPlayerButton {
+                Section {
+                    Label(
+                        "ui.settings.floating_lyrics.usage.description",
+                        systemImage: "pip"
+                    )
+                } header: {
+                    Text("ui.settings.floating_lyrics.usage.section")
+                }
             }
         }
         .navigationTitle("ui.settings.catalog.floating.title")

@@ -5,6 +5,8 @@ func makeArtworkURL(from source: String?, dimension: Int = 1_024) -> URL? {
     guard var source = source?.trimmingCharacters(in: .whitespacesAndNewlines),
           !source.isEmpty else { return nil }
 
+    if let fileURL = URL(string: source), fileURL.isFileURL { return fileURL }
+
     if source.hasPrefix("//") {
         source = "https:\(source)"
     } else if !source.contains("://") {
@@ -113,12 +115,17 @@ struct Album: Codable, Hashable, Identifiable {
     let publishTime: Double?
     let size: Int?
     let type: String?
+    var mark: Int?
     let albumDescription: String?
     let isSubscribed: Bool
 
     var artworkURL: URL? {
-        makeArtworkURL(from: picURL)
-            ?? makeArtworkURL(fromNeteasePicID: picID)
+        artworkURL(dimension: 1_024)
+    }
+
+    func artworkURL(dimension: Int) -> URL? {
+        makeArtworkURL(from: picURL, dimension: dimension)
+            ?? makeArtworkURL(fromNeteasePicID: picID, dimension: dimension)
     }
 
     var artistText: String {
@@ -131,7 +138,7 @@ struct Album: Codable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, picUrl, blurPicUrl, artists, artist
         case pic, picStr = "pic_str", picId, picIdStr = "picId_str"
-        case publishTime, size, type, description
+        case publishTime, size, type, description, mark
         case isSubscribed = "subscribed"
     }
 
@@ -177,6 +184,7 @@ struct Album: Codable, Hashable, Identifiable {
         publishTime = try container.decodeIfPresent(Double.self, forKey: .publishTime)
         size = try container.decodeIfPresent(Int.self, forKey: .size)
         type = try container.decodeIfPresent(String.self, forKey: .type)
+        mark = try container.decodeIfPresent(Int.self, forKey: .mark)
         albumDescription = try container.decodeIfPresent(String.self, forKey: .description)
         isSubscribed = try container.decodeIfPresent(
             Bool.self,
@@ -194,6 +202,7 @@ struct Album: Codable, Hashable, Identifiable {
         try container.encodeIfPresent(publishTime, forKey: .publishTime)
         try container.encodeIfPresent(size, forKey: .size)
         try container.encodeIfPresent(type, forKey: .type)
+        try container.encodeIfPresent(mark, forKey: .mark)
         try container.encodeIfPresent(albumDescription, forKey: .description)
         try container.encode(isSubscribed, forKey: .isSubscribed)
     }
@@ -228,12 +237,15 @@ struct Song: Codable, Hashable, Identifiable {
     let durationMS: Int
     let trackNumber: Int?
     let disc: String?
+    var isCloudUpload = false
+    var mark: Int?
     let fee: Int?
     let aliases: [String]
     let popularity: Int?
     let publishTime: Double?
     let copyright: Int?
     let musicVideoID: Int?
+    let musicSource: MusicSourceTrackID?
     let podcastMetadata: PodcastPlaybackMetadata?
     let audioAvailability: SongAudioAvailability
 
@@ -254,11 +266,13 @@ struct Song: Codable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, ar, artists, al, album, dt, duration, no, cd, fee
+        case id, name, ar, artists, al, album, dt, duration, no, cd, fee, mark
         case aliases = "alia"
         case popularity = "pop"
         case publishTime, copyright
         case musicVideoID = "mv"
+        case pc, cloudUpload = "_meloxCloudUpload"
+        case musicSource = "_meloxMusicSource"
         case podcastMetadata = "_meloxPodcastMetadata"
     }
 
@@ -276,6 +290,7 @@ struct Song: Codable, Hashable, Identifiable {
         publishTime: Double? = nil,
         copyright: Int? = nil,
         musicVideoID: Int? = nil,
+        musicSource: MusicSourceTrackID? = nil,
         podcastMetadata: PodcastPlaybackMetadata? = nil,
         audioAvailability: SongAudioAvailability = .unknown
     ) {
@@ -292,6 +307,7 @@ struct Song: Codable, Hashable, Identifiable {
         self.publishTime = publishTime
         self.copyright = copyright
         self.musicVideoID = musicVideoID
+        self.musicSource = musicSource
         self.podcastMetadata = podcastMetadata
         self.audioAvailability = audioAvailability
     }
@@ -311,12 +327,16 @@ struct Song: Codable, Hashable, Identifiable {
             ?? 0
         trackNumber = try container.decodeIfPresent(Int.self, forKey: .no)
         disc = try container.decodeIfPresent(String.self, forKey: .cd)
+        isCloudUpload = try container.decodeIfPresent(Bool.self, forKey: .cloudUpload)
+            ?? (disc == nil && container.contains(.pc) && !container.decodeNil(forKey: .pc))
+        mark = try container.decodeIfPresent(Int.self, forKey: .mark)
         fee = try container.decodeIfPresent(Int.self, forKey: .fee)
         aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
         popularity = try container.decodeIfPresent(Int.self, forKey: .popularity)
         publishTime = try container.decodeIfPresent(Double.self, forKey: .publishTime)
         copyright = try container.decodeIfPresent(Int.self, forKey: .copyright)
         musicVideoID = try container.decodeIfPresent(Int.self, forKey: .musicVideoID)
+        musicSource = try container.decodeIfPresent(MusicSourceTrackID.self, forKey: .musicSource)
         podcastMetadata = try container.decodeIfPresent(
             PodcastPlaybackMetadata.self,
             forKey: .podcastMetadata
@@ -333,6 +353,8 @@ struct Song: Codable, Hashable, Identifiable {
         try container.encode(durationMS, forKey: .dt)
         try container.encodeIfPresent(trackNumber, forKey: .no)
         try container.encodeIfPresent(disc, forKey: .cd)
+        if isCloudUpload { try container.encode(true, forKey: .cloudUpload) }
+        try container.encodeIfPresent(mark, forKey: .mark)
         try container.encodeIfPresent(fee, forKey: .fee)
         try container.encode(aliases, forKey: .aliases)
         try container.encodeIfPresent(popularity, forKey: .popularity)
@@ -343,6 +365,7 @@ struct Song: Codable, Hashable, Identifiable {
             podcastMetadata,
             forKey: .podcastMetadata
         )
+        try container.encodeIfPresent(musicSource, forKey: .musicSource)
         try audioAvailability.encode(to: encoder)
     }
 }

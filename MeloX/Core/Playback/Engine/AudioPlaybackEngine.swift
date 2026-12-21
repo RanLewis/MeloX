@@ -45,6 +45,11 @@ final class AudioPlaybackEngine {
     var onAutoMixPreparationFailed: ((Int, Error) -> Void)?
     var onInterruptionBegan: ((AudioSessionInterruptionBegan) -> Void)?
     var onInterruptionEnded: ((Bool) -> Void)?
+    var airPlayOutputLatency: TimeInterval {
+        let session = AVAudioSession.sharedInstance()
+        return session.currentRoute.outputs.contains { $0.portType == .airPlay } ? max(0, session.outputLatency) : 0
+    }
+    var onOutputRouteChanged: (() -> Void)?
     var onOutputDeviceDisconnected: (() -> Void)?
 
     private(set) var state: AudioPlaybackState = .idle
@@ -68,6 +73,11 @@ final class AudioPlaybackEngine {
     var hasPreparedAutoMix: Bool { autoMixController.hasPreparedTransition }
     #if os(iOS)
     var audioSpectrumSnapshot: PlaybackAudioSpectrumSnapshot { activeDeck.spectrumSnapshot }
+    func setAudioSpectrumAnalysisEnabled(_ isEnabled: Bool) {
+        for deck in decks {
+            deck.setSpectrumAnalysisEnabled(isEnabled)
+        }
+    }
     #endif
 
     init(equalizerConfiguration: AudioEqualizerConfiguration) {
@@ -326,6 +336,7 @@ final class AudioPlaybackEngine {
     private func handleRouteChange(
         _ notification: Notification
     ) {
+        onOutputRouteChanged?()
         guard let rawReason = notification.userInfo?[
             AVAudioSessionRouteChangeReasonKey
         ] as? UInt,

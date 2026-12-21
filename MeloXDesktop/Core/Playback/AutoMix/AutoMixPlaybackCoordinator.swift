@@ -313,6 +313,12 @@ final class AutoMixPlaybackCoordinator {
         source: PlaybackSource,
         isDownloaded: Bool
     ) {
+        if let ref = song.musicSource {
+            return (try await MusicSourceLibrary.shared.resolve(ref), false)
+        }
+        if LocalMusicLibrary.identifiers.contains(song.id) {
+            return (try await LocalMusicLibrary.shared.source(for: song.id), false)
+        }
         if let source = downloads.localPlaybackSource(
             songID: song.id
         ) {
@@ -373,15 +379,15 @@ final class AutoMixPlaybackCoordinator {
             self.onTransitionCompleted?(context)
         }
         engine.onAutoMixPreparationFailed = {
-            [weak self] identifier, _ in
+            [weak self] identifier, error in
             self?.handlePreparationFailure(
-                incomingSongID: identifier
+                incomingSongID: identifier, error: error
             )
         }
     }
 
     private func handlePreparationFailure(
-        incomingSongID: Int
+        incomingSongID: Int, error: Error
     ) {
         guard let context = preparedContext,
               context.incomingSong.id
@@ -391,6 +397,12 @@ final class AutoMixPlaybackCoordinator {
         preparedContext = nil
         transitionHasBegun = false
         guard context.sourceIsDownloaded else {
+            return
+        }
+        if let failure = error as? AutoMixPreparationError,
+           case .itemFailed(let underlying) = failure,
+           let playbackError = underlying as? AudioPlaybackError,
+           case .outputFailed = playbackError {
             return
         }
         downloads.discardInvalidDownload(

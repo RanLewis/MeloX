@@ -16,6 +16,25 @@ struct SystemPlaybackSettingsView: View {
 
         Form {
             Section {
+                Toggle("ui.settings.system_favorite.enabled", isOn: $settings.systemFavoriteCommandEnabled)
+            } footer: {
+                Text("ui.settings.system_favorite.footer")
+            }
+
+            #if os(iOS)
+            if #available(iOS 26.0, *) {
+                Section {
+                    Toggle(
+                        "ui.settings.lock_screen_artwork.enabled",
+                        isOn: $settings.lockScreenFullScreenArtworkEnabled
+                    )
+                } footer: {
+                    Text("ui.settings.lock_screen_artwork.footer")
+                }
+            }
+            #endif
+
+            Section {
                 Toggle(
                     "ui.settings.system_lyrics.enabled",
                     isOn: $settings.systemNowPlayingLyricsEnabled
@@ -124,6 +143,9 @@ struct SystemPlaybackSettingsView: View {
         }
         .onChange(of: settings.systemNowPlayingLyricsEnabled) {
             player.applySystemNowPlayingLyricsPreference()
+        }
+        .onChange(of: settings.lockScreenFullScreenArtworkEnabled) {
+            player.applyLockScreenArtworkPreference()
         }
         .onChange(of: settings.systemNowPlayingLyricsTitleFormat) {
             player.applySystemNowPlayingLyricsPreference()

@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+private struct LyricsLoadRequest: Equatable {
+    let songID: Int?
+    let preference: LyricSourcePreference
+    let customSource: CustomLyricsSource?
+}
+
 private enum ContentSheet: String, Identifiable {
     case settings
 
@@ -29,11 +35,13 @@ struct ContentView: View {
     @Environment(FloatingLyricsController.self) private var floatingLyrics
 
     @State private var selectedTab: AppTab
+    @State private var search = SearchTabState()
     @State private var navigationPaths = Dictionary(
         uniqueKeysWithValues: AppTab.allCases.map {
             ($0, NavigationPath())
         }
     )
+    @State private var pendingDeepLink: MusicDeepLink?
     @State private var presentedSheet: ContentSheet?
     @State private var playerPresentation: PlayerPresentation?
     @State private var neteaseSharePresentation: NeteaseSharePresentation?
@@ -63,9 +71,20 @@ struct ContentView: View {
         Group {
             if settings.hasCompletedOnboarding {
                 mainExperience
+                    .task(id: pendingDeepLink) {
+                        guard let link = pendingDeepLink else { return }
+                        pendingDeepLink = nil
+                        presentedSheet = nil
+                        neteaseSharePresentation = nil
+                        nowPlayingSharePresentation = nil
+                        openMusicRoute(link.route)
+                    }
             } else {
                 OnboardingView()
             }
+        }
+        .onOpenURL { url in
+            if let link = MusicDeepLink(url) { pendingDeepLink = link }
         }
     }
 
@@ -150,12 +169,10 @@ struct ContentView: View {
             ) {
                 await startHeartModeOnLaunchIfNeeded()
             }
-            .task(id: player.currentSong?.id) {
-                await synchronizeLyrics()
-            }
-            .onChange(of: settings.lyricsSourcePreference) { _, _ in
-                Task { await synchronizeLyrics() }
-            }
+            .task(id: LyricsLoadRequest(
+                songID: player.currentSong?.id, preference: settings.lyricsSourcePreference,
+                customSource: settings.lyricsSourcePreference == .custom ? settings.customLyrics.selected : nil
+            )) { await synchronizeLyrics() }
             .task {
                 await floatingLyrics.monitor()
             }
@@ -191,11 +208,9 @@ struct ContentView: View {
                 if settings.homeTabs.contains(selectedTab),
                    tabs.contains(.home) {
                     selectedTab = .home
-                } else if selectedTab.libraryPage != nil,
-                   tabs.contains(.library) {
-                    if let page = selectedTab.libraryPage {
-                        settings.lastLibraryPage = page
-                    }
+                } else if let page = selectedTab.libraryPage,
+                          settings.embeddedLibraryPages.contains(page), tabs.contains(.library) {
+                    settings.lastLibraryPage = page
                     selectedTab = .library
                 } else {
                     selectedTab = settings.fallbackNavigationTab
@@ -393,17 +408,13 @@ struct ContentView: View {
     }
 
     private var sidebarHomeTabs: [AppTab] {
-        settings.homeTabs.filter {
-            $0 != .recommended && $0.libraryPage == nil
-                && !settings.visibleTabs.contains($0)
-        }
+        let otherTabs = Set(settings.visibleTabs + sidebarLibraryTabs)
+        return settings.homeTabs.filter { $0 != .recommended && !otherTabs.contains($0) }
     }
 
     private var sidebarLibraryTabs: [AppTab] {
-        let embedded = settings.embeddedLibraryPages.map { AppTab(libraryPage: $0) }
-        let homeLibraryPages = settings.homeTabs.filter { $0.libraryPage != nil }
-        var seen = Set(settings.visibleTabs)
-        return (embedded + homeLibraryPages).filter { seen.insert($0).inserted }
+        let primaryTabs = Set(settings.visibleTabs)
+        return settings.embeddedLibraryPages.map { AppTab(libraryPage: $0) }.filter { !primaryTabs.contains($0) }
     }
 
     private var navigationTabs: [AppTab] {
@@ -417,13 +428,22 @@ struct ContentView: View {
     }
 
     private var tabs: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: Binding(
+            get: { selectedTab },
+            set: { tab in
+                if tab == .search, selectedTab == .search {
+                    navigationPaths[.search] = NavigationPath()
+                    search.isPresented = true
+                }
+                selectedTab = tab
+            }
+        )) {
             ForEach(displayedPrimaryTabs) { tab in
                 Tab(
                     tab.title,
                     systemImage: tab.systemImage,
                     value: tab,
-                    role: tab == .search ? .search : nil
+                    role: tab == .search && !usesTabletNavigation ? .search : nil
                 ) {
                     tabNavigationStack(for: tab)
                 }
@@ -431,7 +451,7 @@ struct ContentView: View {
 
             if usesTabletNavigation {
                 if !sidebarHomeTabs.isEmpty {
-                    TabSection("ui.navigation.explore") {
+                    TabSection("ui.navigation.home") {
                         ForEach(sidebarHomeTabs) { tab in
                             Tab(tab.title, systemImage: tab.systemImage, value: tab) {
                                 tabNavigationStack(for: tab)
@@ -511,7 +531,8 @@ struct ContentView: View {
                 .navigationTitle("ui.navigation.recommended")
                 .navigationBarTitleDisplayMode(.large)
         case .music:
-            ExploreView(navigationTitle: L10n.string("ui.navigation.music"))
+            MusicReleasesView()
+                .navigationTitle("ui.navigation.music")
         case .podcasts:
             PodcastHomeView()
         case .explore:
@@ -519,13 +540,15 @@ struct ContentView: View {
         case .library:
             LibraryView()
         case .search:
-            SearchView()
+            SearchView(search: search)
+                .modifier(SearchTabConfiguration(search: search))
         case .librarySongs,
              .libraryPlaylists,
              .libraryAlbums,
              .libraryArtists,
              .libraryPodcasts,
              .libraryDownloads,
+             .libraryLocalMusic,
              .libraryCloud,
              .libraryHistory:
             if let page = tab.libraryPage {

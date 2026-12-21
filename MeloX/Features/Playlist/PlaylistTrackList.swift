@@ -1,39 +1,47 @@
 import SwiftUI
 
 struct PlaylistTrackList: View {
+    @Environment(AppSettings.self) private var settings
     let tracks: [Song]
+    let searchQuery: String
     let sourceID: Int
-    let showsArtwork: Bool
+    let albumArtworkURL: URL?
+    var onPlaySong: ((Song) async -> Void)?
     var onRemoveSong: ((Song) -> Void)?
     var downloadSelection: MusicCollectionDownloadCoordinator?
     var highlightedSongID: Int?
 
     var body: some View {
-        if tracks.isEmpty {
+        let keywords = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries = tracks.enumerated().filter { keywords.isEmpty || musicCollectionTrackMatches($0.element, keywords: keywords) }
+        let visibleTracks = keywords.isEmpty ? tracks : entries.map(\.element)
+        if entries.isEmpty {
             ContentUnavailableView("ui.songs.empty", systemImage: "music.note.list")
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, minHeight: 180)
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, song in
+                ForEach(entries, id: \.element.id) { index, song in
                     PlaylistTrackRow(
                         song: song,
-                        tracks: tracks,
+                        tracks: visibleTracks,
                         sourceID: sourceID,
                         index: index,
-                        showsArtwork: showsArtwork,
+                        showsArtwork: settings.showsCollectionTrackArtwork,
+                        albumArtworkURL: albumArtworkURL,
                         downloadSelection: downloadSelection,
+                        onPlaySong: keywords.isEmpty ? onPlaySong : nil,
                         onRemoveSong: onRemoveSong,
                         isHighlighted: highlightedSongID == song.id
                     )
                     .id(song.id)
 
-                    if song.id != tracks.last?.id {
+                    if index != entries.last?.offset {
                         Divider()
                             .overlay(Color.primary.opacity(0.12))
                             .padding(
                                 .leading,
-                                (showsArtwork ? 80 : 66)
+                                (settings.showsCollectionTrackArtwork ? 80 : 72)
                                     + (isSelectingDownloads ? 36 : 0)
                             )
                             .padding(.trailing, 20)
@@ -54,7 +62,9 @@ private struct PlaylistTrackRow: View {
     let sourceID: Int
     let index: Int
     let showsArtwork: Bool
+    let albumArtworkURL: URL?
     let downloadSelection: MusicCollectionDownloadCoordinator?
+    let onPlaySong: ((Song) async -> Void)?
     let onRemoveSong: ((Song) -> Void)?
     let isHighlighted: Bool
 
@@ -104,14 +114,20 @@ private struct PlaylistTrackRow: View {
                         .accessibilityHidden(true)
                     }
 
-                    leadingContent
+                    if showsArtwork {
+                        ArtworkImage(url: song.album?.artworkURL(dimension: 160) ?? albumArtworkURL, cornerRadius: 5)
+                            .frame(width: 48, height: 48)
+                    }
+
+                    trackNumberOrPlaybackStatus
+                        .frame(width: showsArtwork ? 28 : 40)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(song.name)
+                        song.markedTitle
                             .font(.body)
-                            .lineLimit(showsArtwork ? 1 : 2)
+                            .lineLimit(1)
 
-                        if showsArtwork && !usesWideTrackColumns {
+                        if !usesWideTrackColumns {
                             Text(song.artistText)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -194,7 +210,7 @@ private struct PlaylistTrackRow: View {
                     Button {
                         openMusicRoute(.song(song))
                     } label: {
-                        Label("ui.song.information", systemImage: "info.circle")
+                        Label("ui.song.credits.title", systemImage: "info.circle")
                     }
 
                     Button {
@@ -243,7 +259,7 @@ private struct PlaylistTrackRow: View {
         }
         .padding(.leading, 20)
         .padding(.trailing, 8)
-        .padding(.vertical, showsArtwork ? 8 : 11)
+        .padding(.vertical, showsArtwork ? 4 : 11)
         .background(
             isHighlighted ? Color.accentColor.opacity(0.16)
                 : isCurrentSong ? Color.primary.opacity(0.10) : .clear
@@ -263,11 +279,8 @@ private struct PlaylistTrackRow: View {
     }
 
     @ViewBuilder
-    private var leadingContent: some View {
-        if showsArtwork {
-            ArtworkImage(url: song.album?.artworkURL, cornerRadius: 6)
-                .frame(width: 48, height: 48)
-        } else if isCurrentSong && !isSelectingDownloads {
+    private var trackNumberOrPlaybackStatus: some View {
+        if isCurrentSong && !isSelectingDownloads {
             ZStack {
                 Circle()
                     .stroke(Color.primary.opacity(0.60), lineWidth: 1.5)
@@ -280,20 +293,18 @@ private struct PlaylistTrackRow: View {
                         .font(.caption.weight(.bold))
                 }
             }
-            .frame(width: 32, height: 32)
-            .frame(width: 40)
+            .frame(width: showsArtwork ? 26 : 32, height: showsArtwork ? 26 : 32)
         } else {
             Text(
                 (index + 1).formatted(
                     .number.locale(L10n.locale)
                 )
             )
-                .font(.title3)
+                .font(showsArtwork ? .body.weight(.semibold) : .title3)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 40, alignment: .center)
+                .minimumScaleFactor(0.7)
         }
     }
 
@@ -306,7 +317,7 @@ private struct PlaylistTrackRow: View {
     private var primaryActionAccessibilityLabel: String {
         L10n.format(
             "ui.accessibility.song_and_artist",
-            song.name,
+            song.accessibleName,
             song.artistText
         )
     }
@@ -339,6 +350,8 @@ private struct PlaylistTrackRow: View {
     private func playOrPause() {
         if isCurrentSong {
             player.togglePlayback()
+        } else if let onPlaySong {
+            Task { await onPlaySong(song) }
         } else {
             Task { await player.play(song, in: tracks, sourceID: sourceID) }
         }

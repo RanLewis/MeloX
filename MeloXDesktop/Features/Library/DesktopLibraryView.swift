@@ -7,13 +7,14 @@ struct DesktopLibraryView: View {
     let section: DesktopSection
 
     @State private var showsCreation = false
+    @State private var showsOrder = false
     @State private var pendingDeletion: Playlist?
     @State private var isDeletingPlaylist = false
     @State private var deletionError: String?
 
     @State private var showsImporter = false
-    @State private var isPreparingPlayback = false
     @State private var playbackErrorMessage: String?
+    @State private var playRequestID: UUID?
     @State private var trackLocator = DesktopCollectionTrackLocator()
     @State private var songToLocate: Int?
     @State private var locateErrorMessage: String?
@@ -34,7 +35,18 @@ struct DesktopLibraryView: View {
                         headerActions
                     }
 
-                    content
+                    if section == .songs, let error = model.library.favoritesError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(error).foregroundStyle(.secondary)
+                            Button("ui.common.retry") {
+                                Task { await model.library.refreshFavorites(force: true) }
+                            }
+                            .disabled(model.library.refreshingFavorites)
+                        }
+                        if !model.library.favoriteSongs.isEmpty { content }
+                    } else {
+                        content
+                    }
                 }
                 .padding(.horizontal, 34)
                 .padding(.vertical, 28)
@@ -74,7 +86,7 @@ struct DesktopLibraryView: View {
         }
         .toolbar {
             if section == .songs && !model.ui.isNowPlayingPresented {
-                ToolbarItem(placement: .principal) {
+                let searchField = ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
@@ -96,6 +108,11 @@ struct DesktopLibraryView: View {
                     .frame(width: 332, height: 36)
                     .background(.regularMaterial, in: .capsule)
                     .accessibilityElement(children: .contain)
+                }
+                if #available(macOS 26.0, *) {
+                    searchField.sharedBackgroundVisibility(.hidden)
+                } else {
+                    searchField
                 }
             }
         }
@@ -142,11 +159,18 @@ struct DesktopLibraryView: View {
             Text(deletionError ?? "")
         }
 
-        .task {
-            await model.library.refresh()
+        .task(id: section) {
+            if section == .songs {
+                await model.library.refreshFavorites()
+            } else {
+                await model.library.refresh()
+            }
             if section == .cloud {
                 await model.cloud.refresh()
             }
+        }
+        .sheet(isPresented: $showsOrder) {
+            LibraryPlaylistOrderView(api: model.api, library: model.library)
         }
         .sheet(isPresented: $showsCreation) {
             PlaylistCreationSheet { name, isPrivate in
@@ -201,18 +225,19 @@ struct DesktopLibraryView: View {
     private var headerActions: some View {
         switch section {
         case .songs:
-            Button(action: playFavoriteSongs) {
-                HStack(spacing: 7) {
-                    Label("ui.common.play_all", systemImage: "play.fill")
-                    if isPreparingPlayback {
-                        ProgressView()
-                            .controlSize(.small)
+            Group {
+                Button(action: { playFavoriteSongs() }) {
+                    HStack(spacing: 7) {
+                        Label("ui.common.play_all", systemImage: "play.fill")
+                        if playRequestID != nil { ProgressView().controlSize(.small) }
                     }
+                }
+                Button("ui.player.shuffle", systemImage: "shuffle") {
+                    playFavoriteSongs(shuffled: true)
                 }
             }
             .disabled(
                 model.library.favoriteSongs.isEmpty
-                    || isPreparingPlayback
                     || (!favoriteSearchQuery.isEmpty
                         && (model.library.hasMoreFavoriteSongs
                             || filteredFavoriteSongs.isEmpty))
@@ -223,6 +248,9 @@ struct DesktopLibraryView: View {
             }
             .disabled(model.downloads.downloadedSongs.isEmpty)
         case .playlists:
+            if model.library.favoritePlaylists.count > 1 {
+                Button("ui.playlists.order.library", systemImage: "arrow.up.arrow.down") { showsOrder = true }
+            }
             Button("ui.playlists.create.title", systemImage: "plus") { showsCreation = true }
                 .disabled(!model.library.isLoggedIn)
         case .cloud:
@@ -235,7 +263,7 @@ struct DesktopLibraryView: View {
     @ViewBuilder
     private var content: some View {
         if isAwaitingInitialContent {
-            Color.clear
+            ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 340)
         } else {
             switch section {
@@ -328,7 +356,7 @@ struct DesktopLibraryView: View {
 
     private var shouldLoadFavoriteSearch: Bool {
         section == .songs && !favoriteSearchQuery.isEmpty
-            && model.library.phase != .loading
+            && model.library.hasMoreFavoriteSongs
     }
 
     private var filteredFavoriteSongs: [Song] {
@@ -338,7 +366,7 @@ struct DesktopLibraryView: View {
         return model.library.favoriteSongs.filter { song in
             FavoriteSongSearch.matches(
                 query: favoriteSearchQuery,
-                title: song.name,
+                title: song.markedName,
                 artist: song.artistText,
                 album: song.album?.name
             )
@@ -351,8 +379,8 @@ struct DesktopLibraryView: View {
             model.library.phase == .loading
                 && model.library.recentSongs.isEmpty
         case .songs:
-            model.library.phase == .loading
-                && model.library.favoriteSongs.isEmpty
+            model.library.favoriteSongs.isEmpty
+                && (model.library.phase == .loading || model.library.refreshingFavorites)
         case .playlists:
             model.library.phase == .loading
                 && model.library.favoritePlaylists.isEmpty
@@ -388,6 +416,7 @@ struct DesktopLibraryView: View {
                         index: index,
                         songs: songs,
                         showsArtwork: true,
+                        onPlaySong: section == .songs ? { song in playFavoriteSongs(startingAt: song) } : nil,
                         isHighlighted: section == .songs
                             && trackLocator.highlightedSongID == song.id
                     )
@@ -447,6 +476,7 @@ struct DesktopLibraryView: View {
                     DesktopMediaCard(
                         title: artist.name,
                         subtitle: artist.aliases.first,
+                        linksTitle: true,
                         artworkURL: artist.artworkURL,
                         isCircular: true,
                         action: { model.ui.navigate(to: .artist(artist.id)) }
@@ -465,8 +495,8 @@ struct DesktopLibraryView: View {
             LazyVGrid(columns: columns, spacing: 24) {
                 ForEach(albums) { album in
                     DesktopMediaCard(
-                        title: album.name,
-                        subtitle: album.artistText,
+                        title: album.markedName,
+                        creditArtists: album.artists,
                         artworkURL: album.artworkURL,
                         action: { model.ui.navigate(to: .album(album.id)) }
                     )
@@ -524,21 +554,13 @@ struct DesktopLibraryView: View {
         } else {
             LazyVStack(spacing: 2) {
                 ForEach(Array(model.cloud.items.enumerated()), id: \.element.id) { index, item in
-                    HStack(spacing: 0) {
-                        DesktopTrackRow(
-                            song: item.simpleSong,
-                            index: index,
-                            songs: model.cloud.songs,
-                            showsArtwork: true
-                        )
-                        Button(role: .destructive) {
-                            Task { await model.cloud.delete(item) }
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 8)
-                    }
+                    DesktopTrackRow(
+                        song: item.simpleSong,
+                        index: index,
+                        songs: model.cloud.songs,
+                        showsArtwork: true,
+                        onDeleteFromCloud: { Task { await model.cloud.delete(item) } }
+                    )
                     .task { await model.cloud.loadMoreIfNeeded(after: item) }
                 }
             }
@@ -597,13 +619,15 @@ struct DesktopLibraryView: View {
         trackLocator.locate(songID)
     }
 
-    private func playFavoriteSongs() {
-        guard !isPreparingPlayback else { return }
-        isPreparingPlayback = true
+    private func playFavoriteSongs(startingAt song: Song? = nil, shuffled: Bool = false) {
+        // A newer tap supersedes this one. Without this the fetch before `play`
+        // decides the winner, so a slow first tap would play after a fast second.
+        let request = UUID()
+        playRequestID = request
         playbackErrorMessage = nil
 
         Task { @MainActor in
-            defer { isPreparingPlayback = false }
+            defer { if playRequestID == request { playRequestID = nil } }
             do {
                 let songs: [Song]
                 if favoriteSearchQuery.isEmpty {
@@ -612,10 +636,17 @@ struct DesktopLibraryView: View {
                     songs = filteredFavoriteSongs
                 }
                 try Task.checkCancellation()
-                await model.player.playAll(songs)
+                guard playRequestID == request else { return }
+                let sourceID = model.library.likedPlaylistID
+                if let song {
+                    await model.player.play(song, in: songs, sourceID: sourceID)
+                } else {
+                    await model.player.playAll(songs, sourceID: sourceID, shuffled: shuffled)
+                }
             } catch is CancellationError {
                 return
             } catch {
+                guard playRequestID == request else { return }
                 playbackErrorMessage = error.localizedDescription
             }
         }

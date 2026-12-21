@@ -10,11 +10,14 @@ enum AudioPlaybackState: Equatable {
 
 enum AudioPlaybackError: LocalizedError {
     case audioSession(Error)
+    case outputFailed(Error)
     case itemFailed(Error?)
 
     var errorDescription: String? {
         switch self {
         case .audioSession(let error):
+            L10n.format("ui.error.playback.enable_failed", error.localizedDescription)
+        case .outputFailed(let error):
             L10n.format("ui.error.playback.enable_failed", error.localizedDescription)
         case .itemFailed(let error):
             if let error {
@@ -71,6 +74,7 @@ final class AudioPlaybackEngine {
         autoMixController = AutoMixDeckTransitionController(
             equalizerConfiguration: equalizerConfiguration
         )
+        for deck in decks { AudioSpatializationPolicy.apply(spatialAudioMode, to: deck) }
         bindDecks()
         bindAutoMixController()
         #if os(iOS)
@@ -155,6 +159,24 @@ final class AudioPlaybackEngine {
     }
     #endif
 
+    func preload(_ source: PlaybackSource, identifier: Int) async -> UUID? {
+        await autoMixController.preload(source, identifier: identifier)
+    }
+
+    func cancelPreload() {
+        autoMixController.cancelPreload()
+    }
+
+    func selectPreloadedItem(_ id: UUID) -> Bool {
+        guard autoMixController.selectPreloadedItem(id) else { return false }
+        loadGeneration += 1
+        pendingSeekTime = nil
+        didReportCurrentItemFailure = false
+        wantsPlayback = false
+        transition(to: .idle)
+        return true
+    }
+
     func prepareAutoMix(_ source: PlaybackSource, identifier: Int, plan: AutoMixTransitionPlan) async {
         await autoMixController.prepare(source, identifier: identifier, plan: plan)
         autoMixController.startIfNeeded(wantsPlayback: wantsPlayback)
@@ -163,11 +185,8 @@ final class AudioPlaybackEngine {
 
     private func bindDecks() {
         for (index, deck) in decks.enumerated() {
-            deck.onStateChanged = { [weak self, weak deck] in
-                guard let self, let deck else { return }
-                #if os(macOS)
-                if deck.isReady { AudioSpatializationPolicy.apply(self.spatialAudioMode, to: deck) }
-                #endif
+            deck.onStateChanged = { [weak self] in
+                guard let self else { return }
                 if index == self.activeDeckIndex { self.updateStateFromPlayer() }
             }
             deck.onSeekCompleted = { [weak self] in
@@ -181,8 +200,16 @@ final class AudioPlaybackEngine {
             }
             deck.onFailure = { [weak self] error in
                 guard let self else { return }
-                if index == self.activeDeckIndex { self.fail(with: AudioPlaybackError.itemFailed(error)) }
-                else { self.autoMixController.failPrepared(on: index, error: error) }
+                guard index == self.activeDeckIndex else {
+                    self.autoMixController.failPrepared(on: index, error: error)
+                    return
+                }
+                if let outputError = error as? AudioPlaybackError, case .outputFailed = outputError {
+                    self.fail(with: outputError)
+                    self.unload()
+                } else {
+                    self.fail(with: AudioPlaybackError.itemFailed(error))
+                }
             }
         }
     }

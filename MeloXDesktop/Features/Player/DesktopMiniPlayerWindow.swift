@@ -261,24 +261,12 @@ struct DesktopMiniPlayerWindow: View {
                 .frame(width: 42, height: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.player.currentSong?.name ?? L10n.string("ui.desktop.player.not_playing"))
+                    Text(model.player.currentSong?.markedName ?? L10n.string("ui.desktop.player.not_playing"))
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
-                    Text(
-                        [
-                            model.player.currentSong?.artistText,
-                            model.player.currentSong?.album?.name,
-                        ]
-                        .compactMap { $0 }
-                        .joined(
-                            separator: L10n.string(
-                                "ui.common.title_detail_separator"
-                            )
-                        )
-                    )
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    DesktopMusicCredits(song: model.player.currentSong, opensMainWindow: true)
+                        .font(.system(size: 13))
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -481,24 +469,12 @@ struct DesktopMiniPlayerWindow: View {
     private var largeArtworkMetadata: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.player.currentSong?.name ?? L10n.string("ui.desktop.player.not_playing"))
+                Text(model.player.currentSong?.markedName ?? L10n.string("ui.desktop.player.not_playing"))
                     .font(.system(size: 17, weight: .bold))
                     .lineLimit(1)
-                Text(
-                    [
-                        model.player.currentSong?.artistText,
-                        model.player.currentSong?.album?.name,
-                    ]
-                    .compactMap { $0 }
-                    .joined(
-                        separator: L10n.string(
-                            "ui.common.title_detail_separator"
-                        )
-                    )
-                )
-                .font(.system(size: 14.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.88))
-                .lineLimit(1)
+                DesktopMusicCredits(song: model.player.currentSong, opensMainWindow: true, color: .white.opacity(0.88))
+                    .font(.system(size: 14.5, weight: .medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -536,6 +512,7 @@ struct DesktopMiniPlayerWindow: View {
             .contentShape(.circle)
         }
         .buttonStyle(.plain)
+        .disabled((model.player.currentSong?.id ?? 0) <= 0)
         .help(
             model.player.currentSong.map {
                 model.library.contains(song: $0)
@@ -747,6 +724,7 @@ struct DesktopMiniPlayerWindow: View {
 }
 
 private struct DesktopMiniPlayerProgress: View {
+    @State private var scrub = PlaybackScrub()
     @Environment(DesktopAppModel.self) private var model
     @State private var isSliderHovered = false
     var tint: Color = .primary
@@ -757,9 +735,9 @@ private struct DesktopMiniPlayerProgress: View {
             hoverAwareProgressSlider
 
             HStack {
-                Text(format(model.player.progress))
+                Text(format(scrub.position(for: model.player)))
                 Spacer()
-                Text("−\(format(max(model.player.duration - model.player.progress, 0)))")
+                Text("−\(format(max(model.player.duration - scrub.position(for: model.player), 0)))")
             }
             .font(.system(size: 10).monospacedDigit())
             .foregroundStyle(tint.opacity(timeOpacity))
@@ -782,16 +760,9 @@ private struct DesktopMiniPlayerProgress: View {
 
     private var progressSlider: some View {
         Slider(
-            value: Binding(
-                get: {
-                    min(
-                        model.player.progress,
-                        max(model.player.duration, 0)
-                    )
-                },
-                set: { model.player.seek(to: $0) }
-            ),
-            in: 0...max(model.player.duration, 1)
+            value: scrub.binding(for: model.player, maximum: max(model.player.duration, 1)),
+            in: 0...max(model.player.duration, 1),
+            onEditingChanged: { scrub.editing($0, player: model.player) }
         )
         .tint(tint)
         .controlSize(.small)

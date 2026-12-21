@@ -5,18 +5,30 @@ struct DesktopRootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isNowPlayingLayerMounted = false
+    @State private var isPlayerInPlace = false
     @State private var isNowPlayingRenderingActive = false
     @State private var isWindowFullScreen = false
+    @State private var isContentVisible = true
 
     var body: some View {
         @Bindable var ui = model.ui
 
         ZStack {
-            DesktopSidebar()
+            if isContentVisible {
+                HStack(spacing: 0) {
+                    DesktopSidebar()
+                        .frame(minWidth: 0, maxWidth: .infinity)
+
+                    if let selection = ui.inspector {
+                        DesktopPlayerSidePanel(selection: selection)
+                            .frame(width: DesktopMainWindowMetrics.playerSidePanelWidth)
+                            .transition(.identity)
+                    }
+                }
+            }
 
             GeometryReader { proxy in
-                if ui.isNowPlayingPresented
-                    || isNowPlayingLayerMounted {
+                if isContentVisible && (ui.isNowPlayingPresented || isNowPlayingLayerMounted) {
                     nowPlayingLayer(
                         isPresented: ui.isNowPlayingPresented,
                         isRenderingActive: isNowPlayingRenderingActive
@@ -25,24 +37,16 @@ struct DesktopRootView: View {
                         width: proxy.size.width,
                         height: proxy.size.height
                     )
-                    .offset(
-                        y: ui.isNowPlayingPresented
-                            ? 0
-                            : proxy.size.height
-                    )
+                    // Move the opaque backdrop and foreground as one surface.
+                    .compositingGroup()
+                    .offset(y: isPlayerInPlace ? 0 : proxy.size.height)
                     .allowsHitTesting(ui.isNowPlayingPresented)
                     .accessibilityHidden(!ui.isNowPlayingPresented)
-                    .transition(.move(edge: .bottom))
+                    .transition(.identity)
                 }
             }
             .ignoresSafeArea(.container, edges: .top)
             .zIndex(1)
-            .animation(
-                reduceMotion
-                    ? nil
-                    : DesktopPlayerMotion.nowPlayingPresentation,
-                value: ui.isNowPlayingPresented
-            )
         }
         .toolbar(removing: .sidebarToggle)
         .toolbar {
@@ -64,11 +68,12 @@ struct DesktopRootView: View {
                 DesktopMainWindowConfiguration(
                     isPlayerSidePanelPresented: ui.inspector != nil,
                     isPlayerPresented: ui.isNowPlayingPresented,
-                    isFullScreen: $isWindowFullScreen
+                    isFullScreen: $isWindowFullScreen,
+                    isContentVisible: $isContentVisible
                 )
 
                 DesktopNowPlayingLeadingAccessoryInstaller(
-                    isPresented: ui.isNowPlayingPresented && !isWindowFullScreen,
+                    isPresented: isNowPlayingRenderingActive && !isWindowFullScreen,
                     close: {
                         model.ui.isNowPlayingPresented = false
                     },
@@ -76,7 +81,7 @@ struct DesktopRootView: View {
                 )
 
                 DesktopNowPlayingTrailingAccessoryInstaller(
-                    isPresented: ui.isNowPlayingPresented
+                    isPresented: isNowPlayingRenderingActive
                         && !isWindowFullScreen
                         && model.playbackVolume.isControlVisible,
                     model: model
@@ -95,7 +100,32 @@ struct DesktopRootView: View {
                 openWindow(id: "main")
             }
         }
+        .onOpenURL { url in
+            guard let link = MusicDeepLink(url) else { return }
+            ui.isNowPlayingPresented = false
+            if model.settings.hasCompletedOnboarding { ui.sheet = nil }
+            switch link.resource {
+            case .song: ui.navigate(to: .song(link.id))
+            case .playlist: ui.navigate(to: .playlist(link.id))
+            case .album: ui.navigate(to: .album(link.id))
+            case .artist: ui.navigate(to: .artist(link.id))
+            }
+        }
         .task { await model.bootstrap() }
+        .task(id: model.player.currentSong?.album?.artworkURL) {
+            // Reuse the small palette artwork for the first frame while the
+            // full backdrop texture and warp field are being prepared.
+            guard model.settings.playerBackgroundStyle == .appleMusicBackdrop,
+                  let artwork = model.player.currentSong?.album?.artworkURL else { return }
+            _ = await ArtworkAccentColorProvider.shared.detailAssets(for: artwork)
+        }
+        .task(id: isContentVisible) {
+            model.library.setBrowsingVisible(isContentVisible)
+            if !isContentVisible { LocalMusicImageCache.shared.releaseImages() }
+            var ids = isContentVisible ? [] : model.player.queue.prefix(64).map(\.id)
+            if let id = model.player.currentSong?.id { ids.append(id) }
+            await LocalLibraryRuntime.shared.setBackgroundPlayback(!isContentVisible, retainingPlaybackIDs: Set(ids))
+        }
         .task(id: ui.isNowPlayingPresented) {
             await updateNowPlayingLifecycle(
                 isPresented: ui.isNowPlayingPresented
@@ -159,7 +189,7 @@ struct DesktopRootView: View {
                 isRenderingActive: isRenderingActive
             )
 
-            if isWindowFullScreen {
+            if isWindowFullScreen && isRenderingActive {
                 HStack {
                     DesktopNowPlayingWindowControls(
                         close: { model.ui.isNowPlayingPresented = false },
@@ -186,57 +216,31 @@ struct DesktopRootView: View {
         }
     }
 
-    private func updateNowPlayingLifecycle(
-        isPresented: Bool
-    ) async {
+    private func updateNowPlayingLifecycle(isPresented: Bool) async {
+        // Mount before animating so a rapid close/reopen can reverse in place.
         if isPresented {
-            commitNowPlayingLayerMounted(true)
-            guard await waitForNowPlayingTransition() else { return }
-            guard model.ui.isNowPlayingPresented else { return }
-            commitNowPlayingRenderingActivity(true)
-            return
-        }
-
-        // Stop display-linked and geometry-driven work before the page starts
-        // moving. The mounted layer stays around only to draw the exit frame.
-        commitNowPlayingRenderingActivity(false)
-        guard isNowPlayingLayerMounted else { return }
-        guard await waitForNowPlayingTransition() else { return }
-        guard !model.ui.isNowPlayingPresented else { return }
-        commitNowPlayingLayerMounted(false)
-    }
-
-    private func waitForNowPlayingTransition() async -> Bool {
-        if reduceMotion {
+            isNowPlayingLayerMounted = true
             await Task.yield()
         } else {
+            guard isNowPlayingLayerMounted else { return }
+            isNowPlayingRenderingActive = false
+        }
+        guard !Task.isCancelled, model.ui.isNowPlayingPresented == isPresented else { return }
+        withAnimation(reduceMotion ? nil : DesktopPlayerMotion.nowPlayingPresentation) {
+            isPlayerInPlace = isPresented
+        }
+
+        // The player contains continuously animated views. Its controls and
+        // lyrics must not depend on the entire animation transaction completing.
+        // The presentation task is cancelled when the user reverses direction.
+        if !reduceMotion {
             do {
-                try await Task.sleep(
-                    for: DesktopPlayerMotion.nowPlayingContentDelay
-                )
-            } catch {
-                return false
-            }
+                try await Task.sleep(for: .seconds(DesktopPlayerMotion.presentationDuration))
+            } catch { return }
         }
-        return !Task.isCancelled
-    }
-
-    private func commitNowPlayingLayerMounted(_ isMounted: Bool) {
-        guard isNowPlayingLayerMounted != isMounted else { return }
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            isNowPlayingLayerMounted = isMounted
-        }
-    }
-
-    private func commitNowPlayingRenderingActivity(_ isActive: Bool) {
-        guard isNowPlayingRenderingActive != isActive else { return }
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            isNowPlayingRenderingActive = isActive
-        }
+        guard !Task.isCancelled, model.ui.isNowPlayingPresented == isPresented else { return }
+        isNowPlayingRenderingActive = isPresented
+        isNowPlayingLayerMounted = isPresented
     }
 }
 
@@ -297,6 +301,7 @@ private struct DesktopSheetView: View {
 }
 
 struct DesktopSectionContentView: View {
+    @Environment(DesktopAppModel.self) private var model
     let section: DesktopSection
 
     var body: some View {
@@ -309,6 +314,8 @@ struct DesktopSectionContentView: View {
             DesktopDiscoveryView()
         case .radio:
             DesktopRadioView()
+        case .localMusic:
+            DesktopLocalMusicPage().navigationTitle(section.title)
         case .recent,
              .songs,
              .playlists,

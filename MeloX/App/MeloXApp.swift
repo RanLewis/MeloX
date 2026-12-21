@@ -29,7 +29,7 @@ struct MeloXApp: App {
             settings.setAppLanguage(.simplifiedChinese)
             settings.lastSelectedTab = .home
             if ProcessInfo.processInfo.environment["MELOX_UI_LIBRARY_HOME"] == "1" {
-                settings.setPage(.libraryAlbums, placement: .home)
+                settings.setTab(.libraryAlbums, visible: true, in: .home)
             }
         }
         #endif
@@ -48,6 +48,7 @@ struct MeloXApp: App {
         let player = PlayerStore(
             api: api,
             settings: settings,
+            library: library,
             downloads: downloads,
             lyricsNotificationController: lyricsNotifications,
             onPlaybackRecorded: { song in
@@ -61,7 +62,7 @@ struct MeloXApp: App {
         let phoneWatchSync = PhoneWatchSyncService(
             settings: settings
         )
-        let lyricService = LyricsService(api: api, settings: settings)
+        let lyricService = LyricsService(api: api, settings: settings, library: library)
         let lyrics = LyricsStore(service: lyricService)
         let floatingLyrics = FloatingLyricsController(
             player: player,

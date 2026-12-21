@@ -1,7 +1,9 @@
+import AVKit
 import MediaPlayer
 import SwiftUI
 
 struct NowPlayingProgressControl: View {
+    @State private var scrub = PlaybackScrub()
     @Environment(PlayerStore.self) private var player
 
     let song: Song
@@ -9,29 +11,27 @@ struct NowPlayingProgressControl: View {
     var body: some View {
         VStack(spacing: 2) {
             Slider(
-                value: Binding(
-                    get: { min(player.progress, progressMaximum) },
-                    set: { player.seek(to: $0) }
-                ),
-                in: 0...progressMaximum
+                value: scrub.binding(for: player, maximum: progressMaximum),
+                in: 0...progressMaximum,
+                onEditingChanged: { scrub.editing($0, player: player) }
             )
             .sliderThumbVisibility(.hidden)
             .tint(.white)
-            .accessibilityLabel("ui.player.progress")
+            .accessibilityLabel("ui.scrub.position(for: player)")
             .accessibilityValue(
                 L10n.format(
-                    "ui.player.progress_accessibility",
-                    formatTime(player.progress),
+                    "ui.scrub.position(for: player)_accessibility",
+                    formatTime(scrub.position(for: player)),
                     formatTime(progressMaximum)
                 )
             )
 
             HStack {
-                Text(formatTime(player.progress))
+                Text(formatTime(scrub.position(for: player)))
 
                 Spacer()
 
-                Text("−\(formatTime(max(player.duration - player.progress, 0)))")
+                Text("−\(formatTime(max(player.duration - scrub.position(for: player), 0)))")
             }
             .overlay {
                 Group {
@@ -318,24 +318,21 @@ struct NowPlayingVolumeControl: View {
     @Environment(PlayerStore.self) private var player
     @Environment(AppSettings.self) private var settings
 
-    @ViewBuilder
     var body: some View {
-        if settings.playerVolumeControlMode != .hidden {
-            HStack(spacing: 10) {
-                Image(systemName: "speaker.fill")
-                    .font(.caption2)
-
+        HStack(spacing: 10) {
+            if settings.playerVolumeControlMode != .hidden {
+                Image(systemName: "speaker.fill").font(.caption2)
                 volumeSlider
                     .frame(maxWidth: .infinity)
                     .frame(height: 32)
                     .layoutPriority(1)
-
-                Image(systemName: "speaker.wave.3.fill")
-                    .font(.caption)
+                Image(systemName: "speaker.wave.3.fill").font(.caption)
             }
-            .foregroundStyle(.white.opacity(0.62))
-            .frame(height: 42)
+            if !settings.floatingLyrics.usesAirPlaySlot || player.currentSong?.isPodcastProgram == true {
+                AudioRoutePicker().frame(width: 44, height: 44)
+            }
         }
+        .foregroundStyle(.white.opacity(0.62))
     }
 
     @ViewBuilder
@@ -360,6 +357,17 @@ struct NowPlayingVolumeControl: View {
     }
 }
 
+struct AudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = .systemPink
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 private final class AlignedSystemVolumeView: MPVolumeView {
     override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect {
         bounds
@@ -373,6 +381,7 @@ private struct SystemVolumeSlider: UIViewRepresentable {
         )
         volumeView.backgroundColor = .clear
         volumeView.showsVolumeSlider = true
+        volumeView.showsRouteButton = false
         volumeView.tintColor = .white
         return volumeView
     }
@@ -382,6 +391,7 @@ private struct SystemVolumeSlider: UIViewRepresentable {
         context: Context
     ) {
         volumeView.showsVolumeSlider = true
+        volumeView.showsRouteButton = false
         volumeView.tintColor = .white
     }
 
@@ -398,6 +408,7 @@ private struct SystemVolumeSlider: UIViewRepresentable {
 }
 
 struct NowPlayingPageSelector: View {
+    @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion)
     private var accessibilityReduceMotion
     @Environment(PlayerStore.self) private var player
@@ -432,9 +443,13 @@ struct NowPlayingPageSelector: View {
 
                     Spacer()
 
-                    FloatingLyricsButton()
-
-                    Spacer()
+                    if settings.floatingLyrics.showsPlayerButton {
+                        FloatingLyricsButton()
+                        Spacer()
+                    } else if settings.floatingLyrics.usesAirPlaySlot {
+                        AudioRoutePicker().frame(width: 44, height: 44)
+                        Spacer()
+                    }
 
                     pageButton(
                         page: .queue,

@@ -36,7 +36,7 @@ struct NowPlayingTabletView: View {
                     let layout = NowPlayingTabletLayout(viewport: proxy.size)
 
                     standardPlayer(layout: layout)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                         .clipped()
                 }
                 .transition(.opacity)
@@ -102,7 +102,11 @@ struct NowPlayingTabletView: View {
 
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
-                    FloatingLyricsButton()
+                    if settings.floatingLyrics.showsPlayerButton {
+                        FloatingLyricsButton()
+                    } else if settings.floatingLyrics.usesAirPlaySlot && !song.isPodcastProgram {
+                        AudioRoutePicker().frame(width: 44, height: 44)
+                    }
 
                     if page == .lyrics {
                         if lyrics.contains(where: { $0.hasTranslation || $0.hasRomanization }) {
