@@ -43,6 +43,23 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      # Xcode 26 起 Metal 工具链不再随 Xcode 捆绑，xcode-27 镜像未预装；
+      # 项目里的 AppleMusicBackdropShaders.metal 会报
+      # "cannot execute tool 'metal' due to missing Metal Toolchain"。
+      # 已经带了的镜像直接跳过，避免每次都下载。
+      - name: Ensure Metal Toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if xcrun metal -v >/dev/null 2>&1; then
+            echo "Metal toolchain already available; skipping download"
+            xcrun metal -v
+          else
+            echo "Metal toolchain missing; downloading via xcodebuild"
+            sudo xcodebuild -downloadComponent MetalToolchain
+            xcrun metal -v
+          fi
+
       - name: Build unsigned IPA
         shell: bash
         run: |
