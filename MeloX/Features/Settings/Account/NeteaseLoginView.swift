@@ -8,6 +8,7 @@ import SwiftUI
 struct NeteaseLoginView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
+    @Environment(\.dismiss) private var dismiss
 
     @State private var server = ""
     @State private var password = ""
@@ -144,44 +145,5 @@ struct NeteaseLoginView: View {
             isBusy = false
             errorMessage = error.localizedDescription
         }
-    }
-}
-
-/// 上游用它清理网易云网页登录 cookie。音源换掉之后已经没有网页登录了，
-/// 但登出流程仍在调用 `clear()`，保留这个空实现比到处删调用点安全。
-@MainActor
-enum NeteaseWebCookieStore {
-    private static let dataStore = WKWebsiteDataStore.default()
-
-    static func makePage() -> WebPage {
-        var configuration = WebPage.Configuration()
-        configuration.websiteDataStore = dataStore
-        configuration.defaultNavigationPreferences.preferredContentMode = .desktop
-        return WebPage(configuration: configuration)
-    }
-
-    static func authenticatedCookieHeader() async -> String? {
-        nil
-    }
-
-    static func clear() async {
-        for cookie in await allCookies() where isNeteaseCookie(cookie) {
-            await dataStore.httpCookieStore.deleteCookie(cookie)
-        }
-    }
-
-    private static func allCookies() async -> [HTTPCookie] {
-        await withCheckedContinuation { continuation in
-            dataStore.httpCookieStore.getAllCookies { cookies in
-                continuation.resume(returning: cookies)
-            }
-        }
-    }
-
-    private static func isNeteaseCookie(_ cookie: HTTPCookie) -> Bool {
-        let domain = cookie.domain
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            .lowercased()
-        return domain == "163.com" || domain.hasSuffix(".163.com")
     }
 }

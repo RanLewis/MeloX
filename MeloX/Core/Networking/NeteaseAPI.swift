@@ -559,14 +559,6 @@ final class NeteaseAPI {
         throw APIError.notSupported
     }
 
-    func recordRecentPlayback(songID: Int, sourceID: Int) async throws {
-        // Melody 后端没有播放上报接口，上报失败不该打扰用户，直接不动。
-    }
-
-    func recordPlaybackDuration(songID: Int, sourceID: Int, time: Int) async throws {
-        // 同上：后端无此能力，保留方法签名让调用点不动。
-    }
-
     func setSongLiked(id: Int, isLiked: Bool) async throws {
         try await melody.postIgnoringPayload(
             "/api/melody/song/radio/like",
