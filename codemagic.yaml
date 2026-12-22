@@ -1,0 +1,43 @@
+workflows:
+  melody-unsigned-ios:
+    name: Melody unsigned iOS IPA
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+
+    # 只在 fork 的 melody 分支 push 时构建；Codemagic UI 也可以手动触发。
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: melody
+          include: true
+          source: true
+
+    environment:
+      # iOS 27-only API（ArrangementView / reservedRegions / visibilityPriority）
+      # 需要 Xcode 27 SDK；27.2 是 Codemagic 当前默认机床。
+      xcode: 27.2
+      vars:
+        # 和现有 GitHub Actions 产物保持一致：CI 上跳过 Metal shader，
+        # Swift 侧用 MELX_NO_METAL_SHADER 降级为静态模糊封面。
+        MELOX_DISABLE_METAL_SHADER: "1"
+
+    scripts:
+      - name: Show toolchain
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build unsigned IPA
+        script: |
+          set -euo pipefail
+          mkdir -p build
+          bash build_ios_unsigned.sh 2>&1 | tee build/codemagic-build.log
+
+    artifacts:
+      - build/MeloX-iOS-unsigned.ipa
+      - build/MeloX-iOS-no-watch-unsigned.ipa
+      - build/ReleaseNotes.json
+      - build/ReleaseNotes.md
+      - build/codemagic-build.log
