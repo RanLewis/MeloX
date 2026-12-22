@@ -70,6 +70,15 @@ struct NowPlayingAppleMusicBackground: View {
                         paused: pausesTimeline
                     )
                 ) { context in
+                    #if MELX_NO_METAL_SHADER
+                    // CI headless 构建不编译 Metal shader（xcode-27 runner 的 Metal
+                    // toolchain 挂载存在官方未修 bug，actions/runner-images#13014）。
+                    // 直接展示已烘焙好的模糊封面，跳过动态扭曲特效。
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                    #else
                     let time = animationTime(at: context.date)
                     let spectrum = effectiveSpectrum
                     let currentPinchMix = resolvedPinchMix(at: context.date)
@@ -103,6 +112,7 @@ struct NowPlayingAppleMusicBackground: View {
                             .frame(width: size.width, height: size.height)
                             .colorEffect(shader)
                     }
+                    #endif
                 }
                 .frame(width: size.width, height: size.height)
             }

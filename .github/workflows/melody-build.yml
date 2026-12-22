@@ -43,46 +43,16 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      # Xcode 26 起 Metal 工具链不再随 Xcode 捆绑，xcode-27 镜像未预装；
-      # 项目里的 AppleMusicBackdropShaders.metal 会报
-      # "cannot execute tool 'metal' due to missing Metal Toolchain"。
-      # xcodebuild -downloadComponent 只是把工具链下成 .dmg，在 CI 无 GUI
-      # 环境里常常无法自动 remount，必须手动挂载那个 .dmg 才能被 xcrun 找到。
-      - name: Ensure Metal Toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          metal_ok() { xcrun metal -v >/dev/null 2>&1; }
-
-          if metal_ok; then
-            echo "Metal toolchain already usable; skipping download"
-            xcrun metal -v
-            exit 0
-          fi
-
-          echo "Metal toolchain not usable; downloading component"
-          sudo xcodebuild -downloadComponent MetalToolchain || true
-          echo "--- component status after download ---"
-          xcodebuild -showComponent metalToolchain || true
-
-          if ! metal_ok; then
-            echo "Downloaded but not mounted; attaching Metal Toolchain dmg manually"
-            while IFS= read -r dmg; do
-              echo "attaching: $dmg"
-              hdiutil attach "$dmg" -nobrowse -quiet || true
-            done < <(sudo find /System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain \
-                        -name '*.dmg' -path '*/Restore/*' 2>/dev/null)
-            echo "--- volumes after mount ---"
-            ls -la /Volumes/ || true
-            echo "--- component status after mount ---"
-            xcodebuild -showComponent metalToolchain || true
-          fi
-
-          echo "--- final verification ---"
-          xcrun metal -v
-
+      # Xcode 26+/27 的 headless runner 无法挂载 Metal Toolchain（即便
+      # xcodebuild -showComponent 报 installed，xcrun 仍找不到 metal），
+      # 这是官方未修的 runner bug（actions/runner-images#13014）。之前尝试
+      # downloadComponent + 手动 hdiutil attach 均无效。AppleMusic 背景 shader
+      # 只是视觉特效，与 Melody 功能无关，因此 CI 构建直接排除 .metal 编译，
+      # Swift 侧用 MELX_NO_METAL_SHADER 降级为静态模糊封面。
       - name: Build unsigned IPA
         shell: bash
+        env:
+          MELOX_DISABLE_METAL_SHADER: "1"
         run: |
           set -o pipefail
           bash build_ios_unsigned.sh 2>&1 | tee "$RUNNER_TEMP/build.log"

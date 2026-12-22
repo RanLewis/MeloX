@@ -15,6 +15,7 @@ RELEASE_NOTES_PATH="$BUILD/ReleaseNotes.json"
 RELEASE_NOTES_MARKDOWN_PATH="$BUILD/ReleaseNotes.md"
 TEMPORARY_PROJECT=""
 TEMPORARY_WATCH_INFO=""
+METAL_DISABLED_PATHS=()
 
 cleanup_temporary_build_inputs() {
   if [[ -n "$TEMPORARY_PROJECT" && -d "$TEMPORARY_PROJECT" ]]; then
@@ -23,9 +24,33 @@ cleanup_temporary_build_inputs() {
   if [[ -n "$TEMPORARY_WATCH_INFO" && -f "$TEMPORARY_WATCH_INFO" ]]; then
     rm -f -- "$TEMPORARY_WATCH_INFO"
   fi
+  # Restore any Metal shaders moved aside for the headless build.
+  for metal_file in "${METAL_DISABLED_PATHS[@]}"; do
+    if [[ -f "${metal_file}.melox_disabled" ]]; then
+      mv -f -- "${metal_file}.melox_disabled" "$metal_file"
+    fi
+  done
 }
 
 trap cleanup_temporary_build_inputs EXIT INT TERM
+
+# Xcode 26+/27 headless runners cannot mount the Metal Toolchain even when
+# xcodebuild reports it installed (actions/runner-images#13014). The AppleMusic
+# backdrop shader is only a visual effect, so move the .metal files out of the
+# file-system-synchronized group for this build and let the Swift side degrade
+# via the MELX_NO_METAL_SHADER compilation condition. Files are restored in the
+# cleanup trap above (including on failure).
+if [[ "${MELOX_DISABLE_METAL_SHADER:-0}" == "1" ]]; then
+  for metal_file in \
+    "$ROOT/MeloX/Features/Player/NowPlaying/AppleMusicBackdrop/AppleMusicBackdropShaders.metal" \
+    "$ROOT/MeloXDesktop/Features/Player/Background/AppleMusicBackdrop/DesktopAppleMusicBackdropShaders.metal"; do
+    if [[ -f "$metal_file" ]]; then
+      mv -f -- "$metal_file" "${metal_file}.melox_disabled"
+      METAL_DISABLED_PATHS+=("$metal_file")
+      echo "Temporarily disabled Metal shader for headless build: $metal_file"
+    fi
+  done
+fi
 
 rm -rf "$DERIVED_DATA" "$STAGING"
 rm -f "$IPA_PATH" "$NO_WATCH_IPA_PATH" "$RELEASE_NOTES_PATH" "$RELEASE_NOTES_MARKDOWN_PATH"
@@ -82,6 +107,11 @@ esac
 
 echo "========== Build iOS Release / 构建 iOS Release（${BUILD_VARIANT}）=========="
 
+EXTRA_XCBUILD_ARGS=()
+if [[ "${MELOX_DISABLE_METAL_SHADER:-0}" == "1" ]]; then
+  EXTRA_XCBUILD_ARGS+=(SWIFT_ACTIVE_COMPILATION_CONDITIONS=MELX_NO_METAL_SHADER)
+fi
+
 xcodebuild clean build \
   -project "$PROJECT" \
   -scheme "$SCHEME" \
@@ -96,7 +126,8 @@ xcodebuild clean build \
   CODE_SIGN_ENTITLEMENTS="" \
   DEVELOPMENT_TEAM="" \
   PROVISIONING_PROFILE="" \
-  PROVISIONING_PROFILE_SPECIFIER=""
+  PROVISIONING_PROFILE_SPECIFIER="" \
+  "${EXTRA_XCBUILD_ARGS[@]}"
 
 APP_PATH="$(find "$DERIVED_DATA/Build/Products/Release-iphoneos" -maxdepth 2 -name "$APP_NAME.app" -type d -print -quit)"
 
