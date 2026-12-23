@@ -537,7 +537,7 @@ final class NeteaseAPI {
 
     func userPlaylists(userID: Int, limit: Int = 2_000) async throws -> [Playlist] {
         let values: [MelodyPlaylistVO] = try await melody.get("/api/melody/playlist/user")
-        return Array(MelodyMapper.playlists(values, ownerUserID: userID).prefix(max(limit, 1)))
+        return Array(MelodyMapper.ownedPlaylists(values, ownerUserID: userID).prefix(max(limit, 1)))
     }
 
     /// 后端没有「最近播放」记录，退化成最近红心，至少让入口页有内容。

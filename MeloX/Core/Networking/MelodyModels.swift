@@ -206,10 +206,23 @@ enum MelodyMapper {
         (values ?? []).compactMap(song)
     }
 
-    /// 后端只回 creator 昵称字符串，没有数字 userID。
-    /// 加载「我的歌单」时由调用方传入当前账号 ID，否则 `LibraryStore.ownedPlaylists`
-    /// 的 `creator?.userID == profile?.id` 判断会永远为空。
-    static func playlist(_ vo: MelodyPlaylistVO, ownerUserID: Int? = nil) -> Playlist? {
+    static func playlist(_ vo: MelodyPlaylistVO) -> Playlist? {
+        ownedPlaylist(vo, ownerUserID: 0)
+    }
+
+    static func playlists(_ values: [MelodyPlaylistVO]?) -> [Playlist] {
+        (values ?? []).compactMap(playlist)
+    }
+
+    /// 「我的歌单」专用：后端只回 creator 昵称字符串，没有数字 userID。
+    /// 传入当前账号 ID 补上 creator.userID，否则 `LibraryStore.ownedPlaylists`
+    /// 按 `creator?.userID == profile?.id` 过滤会永远为空。
+    /// 单独命名而不加默认参数，避免 `Optional.map(MelodyMapper.playlists)` 的函数值类型不匹配。
+    static func ownedPlaylists(_ values: [MelodyPlaylistVO]?, ownerUserID: Int) -> [Playlist] {
+        (values ?? []).compactMap { ownedPlaylist($0, ownerUserID: ownerUserID) }
+    }
+
+    private static func ownedPlaylist(_ vo: MelodyPlaylistVO, ownerUserID: Int) -> Playlist? {
         guard let id = vo.id, id > 0 else { return nil }
         return Playlist(
             id: id,
@@ -217,13 +230,9 @@ enum MelodyMapper {
             coverURLString: vo.coverImgUrl?.nonempty,
             playlistDescription: vo.description?.nonempty,
             trackCount: vo.trackCount ?? 0,
-            creator: vo.creator?.nonempty.map { UserSummary(userID: ownerUserID ?? 0, nickname: $0) },
+            creator: vo.creator?.nonempty.map { UserSummary(userID: ownerUserID, nickname: $0) },
             subscribed: vo.subscribed ?? false
         )
-    }
-
-    static func playlists(_ values: [MelodyPlaylistVO]?, ownerUserID: Int? = nil) -> [Playlist] {
-        (values ?? []).compactMap { playlist($0, ownerUserID: ownerUserID) }
     }
 
     /// 详情同样返回全量曲目：后端 `/playlist/detail` 一次给完，和网易的分页语义
