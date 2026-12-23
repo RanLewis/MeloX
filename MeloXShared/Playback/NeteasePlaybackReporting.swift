@@ -11,7 +11,7 @@ extension NeteaseAPI {
             "songId": songID,
             "playedAt": Int(Date().timeIntervalSince1970 * 1_000),
             "tzOffsetMin": tzOffsetMin,
-            "platform": "ios"
+            "platform": "melox"
         ]
         try await melody.postIgnoringPayload("/api/melody/play/report", body: payload)
     }

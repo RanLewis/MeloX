@@ -74,9 +74,24 @@ final class LibraryStore {
         !settings.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// 后端「全部歌曲」只读虚拟歌单，不能加歌也不能删。
+    private static let melodyAllSongsPlaylistID = 1
+
     var ownedPlaylists: [Playlist] {
-        guard let userID = profile?.id else { return [] }
-        return favoritePlaylists.filter { $0.creator?.userID == userID }
+        guard profile != nil else { return [] }
+        return favoritePlaylists.filter { isOwnedPlaylist($0) }
+    }
+
+    /// `favoritePlaylists` 来自「我的歌单」接口和本地创建，本身都是当前账号的歌单；
+    /// 只需排掉只读的 1 号虚拟歌单。Melody 后端只回 creator 昵称字符串，
+    /// 新拉的数据已补当前账号 ID，旧缓存里仍是 0，因此按昵称回退判断。
+    private func isOwnedPlaylist(_ playlist: Playlist) -> Bool {
+        guard let profile, playlist.id != Self.melodyAllSongsPlaylistID else { return false }
+        guard let creator = playlist.creator else { return true }
+        if creator.userID > 0 {
+            return creator.userID == profile.id
+        }
+        return creator.nickname == profile.nickname
     }
 
     var hasMoreFavoriteSongs: Bool {
@@ -682,8 +697,8 @@ final class LibraryStore {
     }
 
     func canDelete(_ playlist: Playlist) -> Bool {
-        guard isLoggedIn, let userID = profile?.id else { return false }
-        return playlist.creator?.userID == userID && playlist.id != likedPlaylistID
+        guard isLoggedIn else { return false }
+        return isOwnedPlaylist(playlist) && playlist.id != likedPlaylistID
     }
 
     func deletePlaylist(_ playlist: Playlist) async throws {
@@ -719,7 +734,7 @@ final class LibraryStore {
 
     func add(song: Song, to playlist: Playlist) async throws {
         guard isLoggedIn else { throw APIError.notLoggedIn }
-        guard playlist.creator?.userID == profile?.id else {
+        guard isOwnedPlaylist(playlist) else {
             throw LibraryOperationError.playlistIsNotOwned
         }
         try await api.addSong(id: song.id, toPlaylistID: playlist.id)
