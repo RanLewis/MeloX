@@ -182,6 +182,12 @@ if [[ "$BUILD_VARIANT" == "legacy" ]]; then
   fi
 fi
 
+if [[ -n "${MELOX_RELEASE_KEY:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Delete :MeloxReleaseKey" "$APP_PATH/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :MeloxReleaseKey string ${MELOX_RELEASE_KEY}" "$APP_PATH/Info.plist"
+  echo "Embedded MeloxReleaseKey into Info.plist for self-hosted update check"
+fi
+
 ditto --norsrc "$APP_PATH/ReleaseNotes.json" "$RELEASE_NOTES_PATH"
 ditto --norsrc "$APP_PATH/ReleaseNotes.md" "$RELEASE_NOTES_MARKDOWN_PATH"
 
