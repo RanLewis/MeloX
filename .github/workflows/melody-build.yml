@@ -79,19 +79,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          IPA=build/MeloX-iOS-unsigned.ipa
-          NO_WATCH_IPA=build/MeloX-iOS-no-watch-unsigned.ipa
-          [ -f "$IPA" ] || { echo "IPA missing: $IPA"; exit 1; }
-          [ -f "$NO_WATCH_IPA" ] || { echo "IPA missing: $NO_WATCH_IPA"; exit 1; }
+          VER=$(jq -r '.version' build/ReleaseNotes.json)
+          [[ -n "$VER" && "$VER" != "null" ]] || { echo "missing version in build/ReleaseNotes.json"; exit 1; }
+          [ -f "build/MeloX-iOS-unsigned.ipa" ] || { echo "IPA missing: build/MeloX-iOS-unsigned.ipa"; exit 1; }
+          [ -f "build/MeloX-iOS-no-watch-unsigned.ipa" ] || { echo "IPA missing: build/MeloX-iOS-no-watch-unsigned.ipa"; exit 1; }
+          IPA="build/MeloX-iOS-v${VER}-unsigned.ipa"
+          NO_WATCH_IPA="build/MeloX-iOS-v${VER}-no-watch-unsigned.ipa"
+          cp -f build/MeloX-iOS-unsigned.ipa "$IPA"
+          cp -f build/MeloX-iOS-no-watch-unsigned.ipa "$NO_WATCH_IPA"
           ls -lh "$IPA" "$NO_WATCH_IPA"
           gh release view melody-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 \
             || gh release create melody-latest --repo "${GITHUB_REPOSITORY}" \
                  --prerelease --title "Melody build (unsigned IPA)" \
                  --notes "Rolling unsigned build of the Melody fork. Re-signed locally before install."
           gh release upload melody-latest "$IPA" "$NO_WATCH_IPA" --clobber --repo "${GITHUB_REPOSITORY}"
+          # 清理旧的无版本号附件，避免同一份构建出现两个下载名
+          gh release delete-asset melody-latest MeloX-iOS-unsigned.ipa --yes --repo "${GITHUB_REPOSITORY}" || true
+          gh release delete-asset melody-latest MeloX-iOS-no-watch-unsigned.ipa --yes --repo "${GITHUB_REPOSITORY}" || true
 
       # 自建源按 UNIQUE(app_id, platform) 每平台只保留一份当前包，
-      # 客户端 /check 取的就是这份；统一发布完整版 MeloX-iOS-unsigned.ipa。
+      # 客户端 /check 取的就是这份；统一发布带版本号的完整版 MeloX-iOS-v<ver>-unsigned.ipa。
       # 完整版与 no-watch 版同时挂在上面的 GitHub Release melody-latest 和下方 artifacts。
       - name: Publish to self-hosted release service
         if: success()

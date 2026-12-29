@@ -49,6 +49,15 @@ resolve_version() {
     echo "${RELEASE_VERSION#v}"
     return
   fi
+  # 构建产物里的 ReleaseNotes.json.version 与打包版本同源；缺省时回退 pbxproj 解码。
+  if [[ -f "$ROOT/build/ReleaseNotes.json" ]]; then
+    local notes_version
+    notes_version=$(jq -r '.version // empty' "$ROOT/build/ReleaseNotes.json")
+    if [[ -n "$notes_version" ]]; then
+      echo "${notes_version#v}"
+      return
+    fi
+  fi
   python3 - "$ROOT/MeloX.xcodeproj/project.pbxproj" <<'PY'
 import re
 import sys
@@ -119,9 +128,21 @@ post_json() {
   done
 }
 
-NAME=$(basename "$FILE")
 VER=$(resolve_version)
 [[ -n "$VER" ]] || fail "Unable to resolve release version"
+
+# 上传名带版本号（MeloX-iOS-unsigned.ipa -> MeloX-iOS-v1.6.5-unsigned.ipa），
+# 构建产物本身保持原名以兼容上游工作流；复制一份用于上传，退出时清理。
+NAME=$(basename "$FILE")
+VERSIONED_NAME="$(printf '%s' "$NAME" | sed "s/^MeloX-iOS-/MeloX-iOS-v${VER}-/")"
+if [[ "$VERSIONED_NAME" != "$NAME" ]]; then
+  VERSIONED_FILE="$(dirname "$FILE")/$VERSIONED_NAME"
+  cp -f "$FILE" "$VERSIONED_FILE"
+  trap 'rm -f "$VERSIONED_FILE"' EXIT
+  FILE="$VERSIONED_FILE"
+  NAME="$VERSIONED_NAME"
+fi
+
 echo "Publishing $NAME as $APP/$PLATFORM version $VER"
 
 # ① 换 10 分钟上传票据（业务字段在统一信封的 .data 下）
