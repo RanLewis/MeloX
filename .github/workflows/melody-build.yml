@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: write
-  # 自建更新源（dash.ranlewis.us.ci/api/releases）用 GitHub OIDC JWT 换上传票据
-  id-token: write
 
 concurrency:
   group: melody-build-${{ github.ref }}
@@ -55,8 +53,6 @@ jobs:
         shell: bash
         env:
           MELOX_DISABLE_METAL_SHADER: "1"
-          # 构建时写入 App Info.plist，供客户端调 /api/releases/check 使用
-          MELOX_RELEASE_KEY: ${{ secrets.MELOX_RELEASE_KEY }}
         run: |
           set -o pipefail
           bash build_ios_unsigned.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -87,10 +83,6 @@ jobs:
                  --prerelease --title "Melody build (unsigned IPA)" \
                  --notes "Rolling unsigned build of the Melody fork. Re-signed locally before install."
           gh release upload melody-latest "$IPA" --clobber --repo "${GITHUB_REPOSITORY}"
-
-      - name: Publish to self-hosted release service
-        if: success()
-        run: bash .github/scripts/publish_release.sh build/MeloX-iOS-no-watch-unsigned.ipa
 
       - name: Upload artifact
         if: success()
