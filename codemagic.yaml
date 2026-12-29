@@ -33,7 +33,18 @@ workflows:
         script: |
           set -euo pipefail
           mkdir -p build
+          # 如需 Codemagic 产物也走自建更新检查，在 Codemagic 环境变量里配置
+          # MELOX_RELEASE_KEY（与 GitHub Actions Secret 相同）；未配置时构建脚本
+          # 不会注入 key，客户端自动回退 GitHub Release 检查。
           bash build_ios_unsigned.sh 2>&1 | tee build/codemagic-build.log
+
+      # Codemagic 拿不到 GitHub Actions OIDC JWT，发布脚本会检测到缺少
+      # ACTIONS_ID_TOKEN_REQUEST_URL 后跳过并退出 0；自建更新源的发布只走
+      # GitHub Actions 的 melody-build.yml。脚本保留在这里，便于以后补齐通道。
+      - name: Publish to self-hosted release service (GitHub Actions only)
+        script: |
+          set -euo pipefail
+          bash .github/scripts/publish_release.sh build/MeloX-iOS-no-watch-unsigned.ipa
 
     artifacts:
       - build/MeloX-iOS-unsigned.ipa
