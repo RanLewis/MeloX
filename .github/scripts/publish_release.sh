@@ -1,21 +1,38 @@
 #!/usr/bin/env bash
 # 把 iOS 构建产物发布到自建更新源（lewis-dash Releases 模块）。
-# 协议见 docs/architecture/releases-integration.md：OIDC JWT -> /token -> /upload-url -> PUT -> /publish。
+# 协议见 docs/architecture/releases-integration.md：CI 凭据 -> /token -> /upload-url -> PUT -> /publish。
 #
-# 只有 GitHub Actions 能签发这套协议要求的 GitHub OIDC JWT；在 Codemagic 等其它 CI 上
-# 没有 ACTIONS_ID_TOKEN_REQUEST_URL，脚本会打印跳过并退出 0，不阻塞构建。
+# 两种 CI 凭据二选一：
+#   - RELEASE_CI_KEY：Codemagic 等无 GitHub OIDC 的 CI 使用（面板「CI 接入」复制，按软件派生）；
+#   - GitHub Actions OIDC JWT：有 ACTIONS_ID_TOKEN_REQUEST_URL 时自动申请。
+# 两者都未配置时打印跳过并退出 0，不阻塞构建。
 #
 # 用法：bash .github/scripts/publish_release.sh [ipa路径]
-# 环境变量：RELEASE_VERSION（可选，默认从 MeloX.xcodeproj 的 CURRENT_PROJECT_VERSION 解码）
+# 环境变量：RELEASE_VERSION（可选，默认从 MeloX.xcodeproj 的 CURRENT_PROJECT_VERSION 解码）、RELEASE_CI_KEY
 set -euo pipefail
+
+fail() {
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    echo "::error title=Release publish::$1"
+  fi
+  echo "$1" >&2
+  exit 1
+}
 
 BASE="${RELEASE_BASE_URL:-https://dash.ranlewis.us.ci/api/releases}"
 APP="${RELEASE_APP:-melox}"
 PLATFORM="${RELEASE_PLATFORM:-ios}"
 FILE="${1:-build/MeloX-iOS-no-watch-unsigned.ipa}"
 
-if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
-  echo "No GitHub Actions OIDC endpoint in environment; skipping release publish (build-only CI)."
+if [[ -n "${RELEASE_CI_KEY:-}" ]]; then
+  CI_CREDENTIAL="$RELEASE_CI_KEY"
+elif [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+  CI_CREDENTIAL=$(curl -fsS \
+    -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+    "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=dash.ranlewis.us.ci" | jq -r '.value')
+  [[ -n "$CI_CREDENTIAL" && "$CI_CREDENTIAL" != "null" ]] || fail "Failed to obtain GitHub Actions OIDC JWT"
+else
+  echo "No RELEASE_CI_KEY or GitHub Actions OIDC endpoint; skipping release publish (build-only CI)."
   exit 0
 fi
 
@@ -26,14 +43,6 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-
-fail() {
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    echo "::error title=Release publish::$1"
-  fi
-  echo "$1" >&2
-  exit 1
-}
 
 resolve_version() {
   if [[ -n "${RELEASE_VERSION:-}" ]]; then
@@ -115,17 +124,11 @@ VER=$(resolve_version)
 [[ -n "$VER" ]] || fail "Unable to resolve release version"
 echo "Publishing $NAME as $APP/$PLATFORM version $VER"
 
-# ① 申请 Actions OIDC JWT
-JWT=$(curl -fsS \
-  -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-  "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=dash.ranlewis.us.ci" | jq -r '.value')
-[[ -n "$JWT" && "$JWT" != "null" ]] || fail "Failed to obtain GitHub Actions OIDC JWT"
-
-# ② 换 10 分钟上传票据（业务字段在统一信封的 .data 下）
+# ① 换 10 分钟上传票据（业务字段在统一信封的 .data 下）
 TICKET=$(mktemp)
 post_json "$BASE/token" \
   "{\"app\":\"$APP\",\"platform\":\"$PLATFORM\",\"tag\":\"$VER\",\"fileName\":\"$NAME\"}" \
-  "$JWT" > "$TICKET"
+  "$CI_CREDENTIAL" > "$TICKET"
 TOKEN=$(jq -r '.data.token' "$TICKET")
 [[ -n "$TOKEN" && "$TOKEN" != "null" ]] || fail "Missing upload ticket: $(cat "$TICKET")"
 rm -f "$TICKET"

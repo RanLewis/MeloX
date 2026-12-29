@@ -17,6 +17,11 @@ workflows:
       # iOS 27-only API（ArrangementView / reservedRegions / visibilityPriority）
       # 需要 Xcode 27 SDK；27.2 是 Codemagic 当前默认机床。
       xcode: 27.2
+      # Codemagic UI → Environment variables 新建变量组 release_credentials，
+      # 内含 RELEASE_CI_KEY（Secret，面板 Releases →「CI 接入」复制的 melox 发布密钥）；
+      # 可选 MELOX_RELEASE_KEY（客户端检查更新用的 X-Release-Key）。
+      groups:
+        - release_credentials
       vars:
         # 和现有 GitHub Actions 产物保持一致：CI 上跳过 Metal shader，
         # Swift 侧用 MELX_NO_METAL_SHADER 降级为静态模糊封面。
@@ -38,10 +43,9 @@ workflows:
           # 不会注入 key，客户端自动回退 GitHub Release 检查。
           bash build_ios_unsigned.sh 2>&1 | tee build/codemagic-build.log
 
-      # Codemagic 拿不到 GitHub Actions OIDC JWT，发布脚本会检测到缺少
-      # ACTIONS_ID_TOKEN_REQUEST_URL 后跳过并退出 0；自建更新源的发布只走
-      # GitHub Actions 的 melody-build.yml。脚本保留在这里，便于以后补齐通道。
-      - name: Publish to self-hosted release service (GitHub Actions only)
+      # 在 Codemagic 环境变量里配置 RELEASE_CI_KEY（dash Releases →「CI 接入」复制的 melox 发布密钥），
+      # 发布脚本会直接用它换上传票据；未配置且无 GitHub OIDC 时打印跳过并退出 0，不阻塞构建。
+      - name: Publish to self-hosted release service
         script: |
           set -euo pipefail
           bash .github/scripts/publish_release.sh build/MeloX-iOS-no-watch-unsigned.ipa
