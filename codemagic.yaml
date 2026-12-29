@@ -48,7 +48,7 @@ workflows:
       - name: Publish to self-hosted release service
         script: |
           set -euo pipefail
-          bash .github/scripts/publish_release.sh build/MeloX-iOS-no-watch-unsigned.ipa
+          bash .github/scripts/publish_release.sh build/MeloX-iOS-unsigned.ipa
 
     artifacts:
       - build/MeloX-iOS-unsigned.ipa

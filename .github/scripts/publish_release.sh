@@ -22,7 +22,7 @@ fail() {
 BASE="${RELEASE_BASE_URL:-https://dash.ranlewis.us.ci/api/releases}"
 APP="${RELEASE_APP:-melox}"
 PLATFORM="${RELEASE_PLATFORM:-ios}"
-FILE="${1:-build/MeloX-iOS-no-watch-unsigned.ipa}"
+FILE="${1:-build/MeloX-iOS-unsigned.ipa}"
 
 if [[ -n "${RELEASE_CI_KEY:-}" ]]; then
   CI_CREDENTIAL="$RELEASE_CI_KEY"
